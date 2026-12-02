@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2 (2026-12-02)
+
+- MIT license (LICENSE).
+
 ## 0.2.1 (2026-12-02)
 
 - Settings screen: status panel with name/value columns, speed bar with current and factory
