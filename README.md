@@ -1,6 +1,6 @@
 # imacfan: fan control for Intel iMacs on Batocera
 
-Version 0.2.0 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
+Version 0.2.1 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
 running Batocera Linux. It works through the kernel `applesmc` driver
 (`/sys/devices/platform/applesmc.768/fan*_*`). It uses Python 3 standard library only and does not
 depend on a particular Batocera version.
@@ -77,6 +77,11 @@ as the G'AIM'E calibration screen) driven by pad or keyboard:
 - the right side shows live fan speed, current/factory minimum, maximum and the temperatures used
   for control; the active preset is marked with `*`;
 - the screen closes by itself after 5 minutes without input.
+
+![Settings screen preview (fake data)](docs/menu-preview.png)
+
+The bar shows the current speed against the maximum; the yellow mark is the minimum set now and the
+grey mark the factory minimum.
 
 Pads with an SDL mapping use the standard layout; other joysticks use the D-pad or left stick,
 button 0 to apply and button 1 to go back. With the service enabled, it is also listed under

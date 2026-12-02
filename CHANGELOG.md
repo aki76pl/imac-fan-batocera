@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 (2026-12-02)
+
+- Settings screen: status panel with name/value columns, speed bar with current and factory
+  minimum marks, readable sensor names (CPU, GPU), °C, warnings in colour; preview in README.
+
 ## 0.2.0 (2026-12-02)
 
 - Fullscreen settings screen (`imacfan_menu.py`, Ports > "Wentylator Ustawienia"): live fan speed

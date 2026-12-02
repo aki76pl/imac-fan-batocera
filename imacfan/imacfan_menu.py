@@ -103,21 +103,51 @@ class MenuModel:
         return None
 
     def status_lines(self):
+        """Rows for the status panel: (kind, left, right, extra). kind is 'head', 'row', 'bar' (extra =
+        fan dict), 'warn' or 'gap'."""
         s = self.snap
         if not s.get("smc"):
-            return ["Brak sterownika applesmc – nie ma czym sterować."]
-        lines = []
-        lines.append("Usługa: %s   preset: %s" % ("działa" if s.get("daemon") else "ZATRZYMANA", s.get("preset")))
+            return [("warn", "Brak sterownika applesmc – nie ma czym sterować.", "", None)]
+        preset = s.get("preset")
+        if preset == imacfan.FIXED_PRESET:
+            preset_txt = "stałe %s%%" % s.get("presets", {}).get(preset, {}).get("percent", "?")
+        else:
+            preset_txt = LABELS.get(preset, preset).split(" (")[0]
+        out = [("head", "Stan", "", None),
+               ("row" if s.get("daemon") else "warn", "Usługa", "działa" if s.get("daemon") else "ZATRZYMANA", None),
+               ("row", "Tryb", preset_txt, None),
+               ("gap", "", "", None)]
         for f in s.get("fans", []):
-            lines.append("Wentylator %d (%s): %s obr./min   min %s (fabr. %s)   max %s%s"
-                         % (f["n"], f["label"], f["input"], f["min"], f["factory"], f["max"],
-                            "   TRYB RĘCZNY" if f.get("manual") else ""))
+            out.append(("head", "Wentylator %d (%s)" % (f["n"], f["label"]), "%s obr./min" % f["input"], None))
+            out.append(("bar", "", "", f))
+            out.append(("row", "Minimum teraz / fabryczne", "%s / %s" % (f["min"], f["factory"]), None))
+            out.append(("row", "Maksimum", "%s" % f["max"], None))
+            if f.get("manual"):
+                out.append(("warn", "Tryb ręczny SMC", "włączony", None))
+            out.append(("gap", "", "", None))
+        out.append(("head", "Temperatury", "", None))
         if s.get("temps_ok"):
             for k, v in sorted(s["temps"].items()):
-                lines.append("%-24s %5.1f C" % (k, v))
+                out.append(("warn" if v >= 85 else "row", sensor_name(k), "%.1f °C" % v, None))
         else:
-            lines.append("Brak odczytu temperatur (tryb awaryjny: maksimum)")
-        return lines
+            out.append(("warn", "Brak odczytu", "wentylator na maksimum", None))
+        return out
+
+
+def sensor_name(key):
+    """'coretemp/Package id 0' -> 'CPU', 'coretemp/Core 3' -> 'CPU rdzeń 3', 'amdgpu/edge' -> 'GPU'."""
+    dev, _, label = key.partition("/")
+    if dev == "coretemp":
+        if label.startswith("Package"):
+            return "CPU"
+        if label.startswith("Core "):
+            return "CPU rdzeń " + label[5:]
+        return "CPU " + label
+    if dev == "amdgpu":
+        return "GPU" if label == "edge" else "GPU " + label
+    if dev == "smc":
+        return "SMC " + label
+    return key
 
 
 # ---------------------------------------------------------------- pygame front end
@@ -258,17 +288,42 @@ def draw(pg, screen, fonts, model):
         selected = i == model.cursor
         active = model.is_active(row)
         if selected:
-            pg.draw.rect(screen, (45, 70, 120), (x0 - 16, y - 6, W // 2, font.get_linesize() + 12), border_radius=8)
+            pg.draw.rect(screen, (45, 70, 120), (x0 - 16, y - 6, int(W * 0.56) - 56 - x0, font.get_linesize() + 12),
+                         border_radius=8)
         color = (120, 220, 140) if active else (230, 230, 235)
         mark = "*  " if active else "    "
         screen.blit(font.render(mark + model.row_text(row), True, color), (x0, y))
         y += int(font.get_linesize() * 1.5)
 
-    sx = W // 2 + W // 10
+    # Status panel on the right: a rounded box with name/value columns.
+    sx = int(W * 0.56)
+    sw = W - sx - W // 14
     sy = H // 14 + int(big.get_linesize() * 1.6)
-    for line in model.status_lines():
-        screen.blit(small.render(line, True, (200, 205, 215)), (sx, sy))
-        sy += int(small.get_linesize() * 1.3)
+    pg.draw.rect(screen, (26, 29, 38), (sx - 24, sy - 18, sw + 48, H - sy - H // 5), border_radius=12)
+    line_h = int(small.get_linesize() * 1.35)
+    for kind, left, right, extra in model.status_lines():
+        if kind == "gap":
+            sy += line_h // 2
+            continue
+        if kind == "bar":
+            fmax = extra.get("max") or 1
+            bh = max(8, line_h // 3)
+            pg.draw.rect(screen, (50, 55, 70), (sx, sy, sw, bh), border_radius=bh // 2)
+            cur = min(1.0, (extra.get("input") or 0) / fmax)
+            pg.draw.rect(screen, (90, 160, 240), (sx, sy, max(bh, int(sw * cur)), bh), border_radius=bh // 2)
+            for val, col in ((extra.get("factory"), (150, 150, 160)), (extra.get("min"), (250, 210, 90))):
+                if val:
+                    mx = sx + int(sw * min(1.0, val / fmax))
+                    pg.draw.line(screen, col, (mx, sy - 4), (mx, sy + bh + 4), 3)
+            sy += bh + line_h // 2
+            continue
+        f = font if kind == "head" else small
+        col = {"head": (235, 235, 240), "warn": (250, 140, 110)}.get(kind, (195, 200, 212))
+        screen.blit(f.render(left, True, col), (sx, sy))
+        if right:
+            img = f.render(right, True, col)
+            screen.blit(img, (sx + sw - img.get_width(), sy))
+        sy += int(f.get_linesize() * 1.35) if kind == "head" else line_h
 
     if model.message and time.time() < model.message_until:
         screen.blit(font.render(model.message, True, (250, 210, 90)), (x0, H - H // 6))
@@ -294,7 +349,7 @@ def main(argv=None):
         pygame.mouse.set_visible(False)
     H = screen.get_size()[1]
     fonts = (pygame.font.Font(None, max(40, H // 14)), pygame.font.Font(None, max(28, H // 22)),
-             pygame.font.Font(None, max(22, H // 34)))
+             pygame.font.Font(None, max(22, H // 30)))
     model = MenuModel()
     if args.screenshot:
         model.say("Podgląd")
