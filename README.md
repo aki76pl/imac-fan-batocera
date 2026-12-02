@@ -1,6 +1,6 @@
 # imacfan: fan control for Intel iMacs on Batocera
 
-Version 0.1.0. Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
+Version 0.2.0 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
 running Batocera Linux. It works through the kernel `applesmc` driver
 (`/sys/devices/platform/applesmc.768/fan*_*`). It uses Python 3 standard library only and does not
 depend on a particular Batocera version.
@@ -46,7 +46,8 @@ Installed files:
 | `/userdata/system/services/imacfan` | Batocera service (start/stop/restart/reload/status) |
 | `/userdata/system/configs/imacfan/config.json` | settings and presets |
 | `/userdata/system/configs/imacfan/factory.json` | recorded factory minimums |
-| `/userdata/roms/ports/Wentylator *.sh` | Ports entries: Auto, Cicho, Normalnie, Max |
+| `/userdata/system/imacfan/imacfan_menu.py` | fullscreen settings screen |
+| `/userdata/roms/ports/Wentylator *.sh` | Ports entries: Ustawienia (settings screen), Auto, Cicho, Normalnie, Max |
 | `/userdata/system/logs/imacfan.log` | log |
 
 ## Commands
@@ -57,11 +58,29 @@ python3 /userdata/system/imacfan/imacfan.py status        # rpm, min/max, temper
 python3 /userdata/system/imacfan/imacfan.py set 1800      # raise the minimum to 1800 rpm (one-shot)
 python3 /userdata/system/imacfan/imacfan.py auto          # give control back to the SMC
 python3 /userdata/system/imacfan/imacfan.py preset cicho  # switch preset (reloads the daemon)
+python3 /userdata/system/imacfan/imacfan.py fixed 60      # constant speed, 0 = factory min, 100 = max
 python3 /userdata/system/imacfan/imacfan.py run --dry-run # control loop that only logs, writes nothing
 ```
 
 `set` and `auto` are overridden by the daemon while it runs. Stop it first:
 `/userdata/system/services/imacfan stop`.
+
+## Settings screen (from Batocera)
+
+EmulationStation has no way to add items to its own settings menu, so the settings screen is a
+Ports entry: **Ports > Wentylator Ustawienia**. It is a fullscreen pygame window (same display setup
+as the G'AIM'E calibration screen) driven by pad or keyboard:
+
+- up/down: choose a row, A / Enter / Start: apply, B / Esc / Select: back to EmulationStation;
+- rows: Auto (factory SMC), Cicho, Normalnie, Maksymalnie, any extra presets from `config.json`,
+  "Stałe obroty" (constant speed, left/right changes it in 5 % steps), Zamknij;
+- the right side shows live fan speed, current/factory minimum, maximum and the temperatures used
+  for control; the active preset is marked with `*`;
+- the screen closes by itself after 5 minutes without input.
+
+Pads with an SDL mapping use the standard layout; other joysticks use the D-pad or left stick,
+button 0 to apply and button 1 to go back. With the service enabled, it is also listed under
+Main menu > System settings > Services (on/off only) on Batocera versions that have that menu.
 
 ## Configuration
 
@@ -81,7 +100,8 @@ python3 /userdata/system/imacfan/imacfan.py run --dry-run # control loop that on
 | `factory_min_override` | `{}` | e.g. `{"1": 1200}` if the recorded value is wrong |
 | `presets` | see below | |
 
-Preset modes: `auto` (factory SMC behaviour), `max`, `fixed` with `percent`, and `curve` with
+Preset modes: `auto` (factory SMC behaviour), `max`, `fixed` with `percent` (the settings screen
+and `imacfan fixed` store theirs as preset `stale`), and `curve` with
 points `[temperature °C, percent]`. 0 % is the factory minimum and 100 % is the fan maximum.
 
 ```json

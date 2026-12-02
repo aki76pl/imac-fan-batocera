@@ -20,7 +20,8 @@ backup() {  # back up a file we are about to overwrite
 mkdir -p "$APP" "$CFG" /userdata/system/services /userdata/system/logs /userdata/roms/ports
 
 backup "$APP/imacfan.py"
-cp "$SRC/imacfan/imacfan.py" "$APP/imacfan.py"
+backup "$APP/imacfan_menu.py"
+cp "$SRC/imacfan/imacfan.py" "$SRC/imacfan/imacfan_menu.py" "$APP/"
 cp "$SRC/VERSION" "$APP/VERSION"
 
 backup /userdata/system/services/imacfan

@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 # Every absolute path goes through P() so the tool can be tested against a fake tree.
 ROOT = os.environ.get("IMACFAN_ROOT", "")
@@ -565,20 +565,80 @@ def cmd_auto(args):
     return 0
 
 
-def cmd_preset(args):
-    cfg = load_config()
-    if args.name not in cfg["presets"]:
-        print("unknown preset %r; available: %s" % (args.name, ", ".join(cfg["presets"])))
-        return 1
-    save_user_config_key("active_preset", args.name)
-    print("preset:", args.name)
+def notify_daemon():
+    """Make the daemon pick up config changes: SIGHUP if running, else start the service.
+    Returns 'reloaded', 'started' or 'not-installed'."""
     pid = pid_running()
     if pid:
         os.kill(pid, signal.SIGHUP)
-    elif os.path.exists(P(SERVICE)):
+        return "reloaded"
+    if os.path.exists(P(SERVICE)):
         subprocess.call([P(SERVICE), "start"])
-    else:
+        return "started"
+    return "not-installed"
+
+
+def apply_preset(name):
+    """Save the active preset and tell the daemon. Raises KeyError for an unknown preset."""
+    cfg = load_config()
+    if name not in cfg["presets"]:
+        raise KeyError(name)
+    save_user_config_key("active_preset", name)
+    return notify_daemon()
+
+
+FIXED_PRESET = "stale"
+
+
+def set_fixed(percent):
+    """Constant speed: store preset 'stale' = fixed percent and make it active."""
+    percent = max(0, min(100, int(percent)))
+    path = P(CONFIG_FILE)
+    try:
+        with open(path) as f:
+            user = json.load(f)
+    except FileNotFoundError:
+        user = {}
+    presets = dict(user.get("presets", {}))
+    presets[FIXED_PRESET] = {"mode": "fixed", "percent": percent}
+    save_user_config_key("presets", presets)
+    return apply_preset(FIXED_PRESET)
+
+
+def snapshot():
+    """Everything the status screen shows, as plain data (no sysfs writes except factory.json)."""
+    smc = find_smc_dir(try_modprobe=False)
+    cfg = load_config()
+    out = {"smc": smc, "preset": cfg["active_preset"], "presets": cfg["presets"],
+           "daemon": pid_running(), "fans": [], "temps": {}, "temps_ok": False}
+    if smc:
+        fans = list_fans(smc)
+        factory = factory_minimums(fans, cfg)
+        for fan in fans:
+            i = fan.info()
+            i.update(n=fan.n, label=fan.label, factory=factory[fan.n])
+            out["fans"].append(i)
+        out["temps"], out["temps_ok"] = read_sensors(cfg, smc)
+    return out
+
+
+def cmd_preset(args):
+    try:
+        how = apply_preset(args.name)
+    except KeyError:
+        print("unknown preset %r; available: %s" % (args.name, ", ".join(load_config()["presets"])))
+        return 1
+    print("preset:", args.name)
+    if how == "not-installed":
         print("daemon not installed/running; preset saved for next start")
+    return 0
+
+
+def cmd_fixed(args):
+    how = set_fixed(args.percent)
+    print("constant speed %d%% (preset %s)" % (max(0, min(100, args.percent)), FIXED_PRESET))
+    if how == "not-installed":
+        print("daemon not installed/running; saved for next start")
     return 0
 
 
@@ -593,6 +653,8 @@ def main(argv=None):
     sub.add_parser("auto", help="give control back to the SMC (factory minimum, manual off)")
     s = sub.add_parser("preset", help="switch preset (auto, cicho, normalnie, max, ...)")
     s.add_argument("name")
+    s = sub.add_parser("fixed", help="constant speed in percent (0 = factory min, 100 = max)")
+    s.add_argument("percent", type=int)
     s = sub.add_parser("run", help="run the control loop (used by the service)")
     s.add_argument("--dry-run", action="store_true", help="log what would be written, write nothing")
     s.add_argument("--steps", type=int, default=0, help="stop after N steps (testing)")
@@ -602,7 +664,7 @@ def main(argv=None):
         print(VERSION)
         return 0
     fn = {"probe": cmd_probe, "status": cmd_status, "set": cmd_set, "auto": cmd_auto,
-          "preset": cmd_preset, "run": cmd_run}.get(args.cmd)
+          "preset": cmd_preset, "fixed": cmd_fixed, "run": cmd_run}.get(args.cmd)
     if not fn:
         ap.print_help()
         return 1

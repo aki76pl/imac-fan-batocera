@@ -139,6 +139,39 @@ class T(unittest.TestCase):
         self.assertEqual(cfg["active_preset"], "cicho")
         self.assertEqual(self.m.main(["preset", "nope"]), 1)
 
+    def test_fixed_cli(self):
+        self.assertEqual(self.m.main(["fixed", "130"]), 0)
+        cfg = self.m.load_config()
+        self.assertEqual(cfg["active_preset"], "stale")
+        self.assertEqual(cfg["presets"]["stale"], {"mode": "fixed", "percent": 100})
+        self.assertIn("cicho", cfg["presets"])  # defaults still merged in
+        c = self.ctl(preset="stale", presets=cfg["presets"])
+        c.step(self.smc)
+        self.assertEqual(rd(self.smc, "fan1_min"), 2700)
+
+    def test_menu_model(self):
+        sys.modules.pop("imacfan_menu", None)
+        import imacfan_menu
+        calls = []
+        mm = imacfan_menu.MenuModel(apply_preset=lambda n: calls.append(("p", n)) or "reloaded",
+                                    set_fixed=lambda p: calls.append(("f", p)) or "reloaded")
+        kinds = [r for r in mm.rows]
+        self.assertEqual(kinds[0], ("preset", "auto"))
+        self.assertEqual(kinds[-2:], [("fixed", None), ("close", None)])
+        self.assertEqual(mm.rows[mm.cursor], ("preset", "normalnie"))  # starts on the active preset
+        mm.handle("up")
+        mm.handle("ok")
+        self.assertEqual(calls[-1], ("p", "cicho"))
+        mm.cursor = len(mm.rows) - 2
+        mm.handle("right")
+        mm.handle("right")
+        mm.handle("ok")
+        self.assertEqual(calls[-1], ("f", 60))
+        self.assertTrue(any("Wentylator 1" in x for x in mm.status_lines()))
+        mm.handle("down")
+        self.assertEqual(mm.handle("ok"), "quit")
+        self.assertEqual(mm.handle("back"), "quit")
+
     def test_probe_and_status(self):
         self.assertEqual(self.m.main(["probe"]), 0)
         self.assertEqual(self.m.main(["status"]), 0)
