@@ -124,3 +124,7 @@ Offline tests against a fake sysfs tree (`IMACFAN_ROOT` points every path elsewh
 ```sh
 python tests/test_imacfan.py
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
