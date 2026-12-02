@@ -1,0 +1,148 @@
+"""Offline tests against a fake sysfs tree. Run: python tests/test_imacfan.py"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "imacfan"))
+
+
+def build_tree(root, cpu_temp=50.0, gpu_temp=45.0):
+    smc = os.path.join(root, "sys/devices/platform/applesmc.768")
+    os.makedirs(smc)
+    vals = {"fan1_input": 1200, "fan1_min": 1200, "fan1_max": 2700, "fan1_manual": 0,
+            "fan1_output": 1200, "temp1_input": 41000}
+    for k, v in vals.items():
+        with open(os.path.join(smc, k), "w") as f:
+            f.write("%d\n" % v)
+    with open(os.path.join(smc, "fan1_label"), "w") as f:
+        f.write("Main\n")
+    with open(os.path.join(smc, "temp1_label"), "w") as f:
+        f.write("TC0P\n")
+    for i, (name, label, t) in enumerate([("coretemp", "Package id 0", cpu_temp),
+                                          ("amdgpu", "edge", gpu_temp),
+                                          ("amdgpu", "junction", 99.0)]):
+        d = os.path.join(root, "sys/class/hwmon/hwmon%d" % i)
+        os.makedirs(d)
+        open(os.path.join(d, "name"), "w").write(name + "\n")
+        open(os.path.join(d, "temp1_input"), "w").write("%d\n" % int(t * 1000))
+        open(os.path.join(d, "temp1_label"), "w").write(label + "\n")
+    return smc
+
+
+def rd(smc, attr):
+    return int(open(os.path.join(smc, attr)).read())
+
+
+def set_temp(root, idx, t):
+    open(os.path.join(root, "sys/class/hwmon/hwmon%d/temp1_input" % idx), "w").write("%d\n" % int(t * 1000))
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.smc = build_tree(self.root)
+        os.environ["IMACFAN_ROOT"] = self.root
+        if "imacfan" in sys.modules:
+            del sys.modules["imacfan"]
+        import imacfan
+        self.m = imacfan
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def ctl(self, preset="normalnie", **over):
+        m = self.m
+        cfg = m.deep_merge(m.DEFAULT_CONFIG, dict(active_preset=preset, **over))
+        fans = m.list_fans(self.smc)
+        return m.Controller(fans, m.factory_minimums(fans, cfg), cfg)
+
+    def test_factory_recorded(self):
+        self.ctl()
+        data = json.load(open(os.path.join(self.root, "userdata/system/configs/imacfan/factory.json")))
+        self.assertEqual(data, {"1": 1200})
+
+    def test_junction_ignored_curve(self):
+        c = self.ctl()
+        temps, ok = self.m.read_sensors(c.cfg, self.smc)
+        self.assertNotIn("amdgpu/junction", temps)
+        c.step(self.smc)  # 50C -> between 45:0 and 60:30 -> 10% -> 1350
+        self.assertEqual(rd(self.smc, "fan1_min"), 1350)
+        self.assertEqual(rd(self.smc, "fan1_manual"), 0)
+
+    def test_never_below_factory_and_max_cap(self):
+        c = self.ctl()
+        c.apply(c.fans[0], 500, force=True)
+        self.assertEqual(rd(self.smc, "fan1_min"), 1200)
+        c.apply(c.fans[0], 9000, force=True)
+        self.assertEqual(rd(self.smc, "fan1_min"), 2700)
+
+    def test_ramp_down_limited(self):
+        c = self.ctl(smoothing_samples=1)
+        set_temp(self.root, 0, 88)
+        c.step(self.smc)
+        self.assertEqual(rd(self.smc, "fan1_min"), 2700)
+        set_temp(self.root, 0, 40)
+        c.step(self.smc)
+        self.assertEqual(rd(self.smc, "fan1_min"), 2600)
+
+    def test_failsafe_no_temps(self):
+        c = self.ctl()
+        for i in range(3):
+            os.remove(os.path.join(self.root, "sys/class/hwmon/hwmon%d/temp1_input" % i))
+        c.step(self.smc)
+        self.assertEqual(rd(self.smc, "fan1_min"), 2700)
+
+    def test_emergency(self):
+        c = self.ctl(preset="cicho")
+        set_temp(self.root, 1, 96)
+        c.step(self.smc)
+        self.assertEqual(rd(self.smc, "fan1_min"), 2700)
+
+    def test_auto_restores(self):
+        c = self.ctl(preset="max")
+        c.step(self.smc)
+        self.assertEqual(rd(self.smc, "fan1_min"), 2700)
+        c.restore_auto("test")
+        self.assertEqual(rd(self.smc, "fan1_min"), 1200)
+
+    def test_manual_method_and_restore(self):
+        c = self.ctl(preset="max", method="manual")
+        c.step(self.smc)
+        self.assertEqual(rd(self.smc, "fan1_manual"), 1)
+        self.assertEqual(rd(self.smc, "fan1_output"), 2700)
+        c.restore_auto("test")
+        self.assertEqual(rd(self.smc, "fan1_manual"), 0)
+
+    def test_factory_survives_crash(self):
+        c = self.ctl(preset="max")
+        c.step(self.smc)  # min now 2700, as if the process died here
+        c2 = self.ctl()
+        self.assertEqual(c2.factory[1], 1200)
+
+    def test_run_loop_restores_on_exit(self):
+        cfgdir = os.path.join(self.root, "userdata/system/configs/imacfan")
+        os.makedirs(cfgdir, exist_ok=True)
+        json.dump({"active_preset": "max", "interval_s": 0.01}, open(os.path.join(cfgdir, "config.json"), "w"))
+        os.makedirs(os.path.join(self.root, "var/run"), exist_ok=True)
+        rc = self.m.main(["run", "--steps", "2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(rd(self.smc, "fan1_min"), 1200)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/run/imacfan.pid")))
+
+    def test_preset_cli_saves(self):
+        self.assertEqual(self.m.main(["preset", "cicho"]), 0)
+        cfg = self.m.load_config()
+        self.assertEqual(cfg["active_preset"], "cicho")
+        self.assertEqual(self.m.main(["preset", "nope"]), 1)
+
+    def test_probe_and_status(self):
+        self.assertEqual(self.m.main(["probe"]), 0)
+        self.assertEqual(self.m.main(["status"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

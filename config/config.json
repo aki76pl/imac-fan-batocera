@@ -1,0 +1,72 @@
+{
+  "config_version": 1,
+  "active_preset": "normalnie",
+  "interval_s": 2.0,
+  "smoothing_samples": 3,
+  "ramp_down_rpm_per_step": 100,
+  "min_change_rpm": 50,
+  "emergency_temp_c": 95,
+  "method": "min",
+  "sensors": [
+    {
+      "hwmon": "coretemp"
+    },
+    {
+      "hwmon": "amdgpu",
+      "labels": [
+        "edge"
+      ]
+    }
+  ],
+  "factory_min_override": {},
+  "presets": {
+    "auto": {
+      "mode": "auto"
+    },
+    "cicho": {
+      "mode": "curve",
+      "curve": [
+        [
+          55,
+          0
+        ],
+        [
+          70,
+          25
+        ],
+        [
+          82,
+          60
+        ],
+        [
+          92,
+          100
+        ]
+      ]
+    },
+    "normalnie": {
+      "mode": "curve",
+      "curve": [
+        [
+          45,
+          0
+        ],
+        [
+          60,
+          30
+        ],
+        [
+          75,
+          70
+        ],
+        [
+          88,
+          100
+        ]
+      ]
+    },
+    "max": {
+      "mode": "max"
+    }
+  }
+}

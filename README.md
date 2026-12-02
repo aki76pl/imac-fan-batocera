@@ -1,0 +1,101 @@
+# imacfan: fan control for Intel iMacs on Batocera
+
+Version 0.1.0. Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
+running Batocera Linux. It works through the kernel `applesmc` driver
+(`/sys/devices/platform/applesmc.768/fan*_*`). It uses Python 3 standard library only and does not
+depend on a particular Batocera version.
+
+## How it works
+
+The daemon reads the temperatures every 2 s, maps the hottest one onto a curve and **raises the fan
+minimum** (`fanN_min`). The SMC stays in automatic mode, so it can still spin the fan faster on its
+own.
+
+Safety rules:
+
+- The fan is never set below its factory minimum or above its maximum.
+- The factory minimum is recorded once in `factory.json`, before anything is changed, so a crash
+  cannot make the tool forget it.
+- On stop, SIGTERM, Ctrl+C or a crash, the factory minimum is written back and manual mode is
+  switched off.
+- If no temperature can be read, the fan goes to maximum (fail-safe).
+- At 95 °C or more on any sensor, the fan goes to maximum regardless of the preset.
+- Speed goes up immediately but comes down by at most 100 rpm per step.
+
+If the process is killed with SIGKILL, the service script runs `imacfan auto` afterwards. If even
+that is skipped, the worst case is a fan that stays faster than needed until the next reboot.
+
+## Install
+
+Copy the folder to the iMac (for example to `/userdata/system/imacfan-src`), then over SSH:
+
+```sh
+cd /userdata/system/imacfan-src
+sh install.sh            # copy files, service stays OFF, prints the read-only probe
+sh install.sh --enable   # enable at boot (batocera-services) and start
+```
+
+The installer backs up every file it overwrites to `/userdata/system/imacfan-backup/<date>/` and
+never overwrites an existing `config.json`. To remove everything: `sh uninstall.sh`.
+
+Installed files:
+
+| Path | What |
+|---|---|
+| `/userdata/system/imacfan/imacfan.py` | the tool |
+| `/userdata/system/services/imacfan` | Batocera service (start/stop/restart/reload/status) |
+| `/userdata/system/configs/imacfan/config.json` | settings and presets |
+| `/userdata/system/configs/imacfan/factory.json` | recorded factory minimums |
+| `/userdata/roms/ports/Wentylator *.sh` | Ports entries: Auto, Cicho, Normalnie, Max |
+| `/userdata/system/logs/imacfan.log` | log |
+
+## Commands
+
+```sh
+python3 /userdata/system/imacfan/imacfan.py probe         # read-only hardware report
+python3 /userdata/system/imacfan/imacfan.py status        # rpm, min/max, temperatures, daemon
+python3 /userdata/system/imacfan/imacfan.py set 1800      # raise the minimum to 1800 rpm (one-shot)
+python3 /userdata/system/imacfan/imacfan.py auto          # give control back to the SMC
+python3 /userdata/system/imacfan/imacfan.py preset cicho  # switch preset (reloads the daemon)
+python3 /userdata/system/imacfan/imacfan.py run --dry-run # control loop that only logs, writes nothing
+```
+
+`set` and `auto` are overridden by the daemon while it runs. Stop it first:
+`/userdata/system/services/imacfan stop`.
+
+## Configuration
+
+`config.json` holds only the keys you want to change; anything missing uses the defaults built into
+`imacfan.py`. After editing run `/userdata/system/services/imacfan reload`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `active_preset` | `normalnie` | preset in use |
+| `interval_s` | `2.0` | seconds between steps |
+| `smoothing_samples` | `3` | average of the last N readings drives the curve |
+| `ramp_down_rpm_per_step` | `100` | how fast the fan may slow down |
+| `min_change_rpm` | `50` | smaller changes are not written |
+| `emergency_temp_c` | `95` | above this: maximum speed |
+| `method` | `min` | `min` = raise `fanN_min` (SMC stays in charge); `manual` = `fanN_manual=1` + `fanN_output` |
+| `sensors` | coretemp (all), amdgpu `edge` | `{"hwmon": name, "labels": [...]}` or `{"smc": "TC0P"}` |
+| `factory_min_override` | `{}` | e.g. `{"1": 1200}` if the recorded value is wrong |
+| `presets` | see below | |
+
+Preset modes: `auto` (factory SMC behaviour), `max`, `fixed` with `percent`, and `curve` with
+points `[temperature °C, percent]`. 0 % is the factory minimum and 100 % is the fan maximum.
+
+```json
+"cicho":     {"mode": "curve", "curve": [[55, 0], [70, 25], [82, 60], [92, 100]]},
+"normalnie": {"mode": "curve", "curve": [[45, 0], [60, 30], [75, 70], [88, 100]]}
+```
+
+The AMD GPU `junction` sensor is left out on purpose: it runs 15–25 °C above `edge` and would keep
+the fan loud.
+
+## Tests
+
+Offline tests against a fake sysfs tree (`IMACFAN_ROOT` points every path elsewhere):
+
+```sh
+python tests/test_imacfan.py
+```

@@ -1,0 +1,617 @@
+#!/usr/bin/env python3
+"""imacfan - fan control for Intel iMacs (no T2) running Batocera Linux.
+
+Talks to the Apple SMC through the Linux `applesmc` driver (sysfs). Python 3 standard library only.
+
+Safety model:
+  * Default method "min": only fanN_min is raised. The SMC stays in automatic mode and can still
+    spin the fan faster on its own. The fan is never asked to go below its factory minimum.
+  * On exit, SIGTERM, SIGINT or an unhandled error the factory minimum is written back and
+    manual mode is switched off ("auto").
+  * If no temperature can be read, the fan goes to its maximum (fail-safe).
+
+Commands: probe, status, set, auto, preset, run, version. See README.md.
+"""
+
+import argparse
+import glob
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+VERSION = "0.1.0"
+
+# Every absolute path goes through P() so the tool can be tested against a fake tree.
+ROOT = os.environ.get("IMACFAN_ROOT", "")
+
+
+def P(path):
+    return ROOT + path
+
+
+SMC_PLATFORM_DIR = "/sys/devices/platform/applesmc.768"
+HWMON_DIR = "/sys/class/hwmon"
+CONFIG_DIR = "/userdata/system/configs/imacfan"
+CONFIG_FILE = CONFIG_DIR + "/config.json"
+FACTORY_FILE = CONFIG_DIR + "/factory.json"
+PIDFILE = "/var/run/imacfan.pid"
+SERVICE = "/userdata/system/services/imacfan"
+
+DEFAULT_CONFIG = {
+    "config_version": 1,
+    "active_preset": "normalnie",
+    "interval_s": 2.0,
+    "smoothing_samples": 3,
+    "ramp_down_rpm_per_step": 100,
+    "min_change_rpm": 50,
+    "emergency_temp_c": 95,
+    "method": "min",
+    "sensors": [
+        {"hwmon": "coretemp"},
+        {"hwmon": "amdgpu", "labels": ["edge"]},
+    ],
+    "factory_min_override": {},
+    "presets": {
+        "auto": {"mode": "auto"},
+        "cicho": {"mode": "curve", "curve": [[55, 0], [70, 25], [82, 60], [92, 100]]},
+        "normalnie": {"mode": "curve", "curve": [[45, 0], [60, 30], [75, 70], [88, 100]]},
+        "max": {"mode": "max"},
+    },
+}
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+# ---------------------------------------------------------------- sysfs helpers
+
+def read_text(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    s = read_text(path)
+    try:
+        return int(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def write_int(path, value):
+    with open(path, "w") as f:
+        f.write("%d\n" % int(value))
+
+
+# ---------------------------------------------------------------- SMC
+
+def find_smc_dir(try_modprobe=False):
+    d = P(SMC_PLATFORM_DIR)
+    if os.path.isfile(os.path.join(d, "fan1_input")):
+        return d
+    # Some kernels put the attributes under the hwmon device instead.
+    for name_file in glob.glob(P(HWMON_DIR) + "/hwmon*/name"):
+        if read_text(name_file) == "applesmc":
+            base = os.path.dirname(name_file)
+            for cand in (base, os.path.join(base, "device")):
+                if os.path.isfile(os.path.join(cand, "fan1_input")):
+                    return cand
+    if try_modprobe and not ROOT:
+        subprocess.call(["modprobe", "applesmc"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        return find_smc_dir(False)
+    return None
+
+
+class Fan:
+    def __init__(self, smc_dir, n):
+        self.n = n
+        self.base = os.path.join(smc_dir, "fan%d_" % n)
+
+    def f(self, attr):
+        return self.base + attr
+
+    def has(self, attr):
+        return os.path.exists(self.f(attr))
+
+    def get(self, attr):
+        return read_int(self.f(attr))
+
+    @property
+    def label(self):
+        return read_text(self.f("label")) or ("fan%d" % self.n)
+
+    def info(self):
+        return {a: self.get(a) for a in ("input", "min", "max", "manual", "output", "safe")}
+
+
+def list_fans(smc_dir):
+    fans = []
+    n = 1
+    while os.path.isfile(os.path.join(smc_dir, "fan%d_input" % n)):
+        fans.append(Fan(smc_dir, n))
+        n += 1
+    return fans
+
+
+def smc_temps(smc_dir):
+    """applesmc temperatures as {key: celsius}; labels are SMC keys such as TC0P."""
+    out = {}
+    for inp in sorted(glob.glob(os.path.join(smc_dir, "temp*_input"))):
+        v = read_int(inp)
+        if v is None:
+            continue
+        key = read_text(inp[:-len("input")] + "label") or os.path.basename(inp)
+        out[key] = v / 1000.0
+    return out
+
+
+# ---------------------------------------------------------------- hwmon temperatures
+
+def hwmon_devices():
+    """{hwmon name: [dirs]} for every hwmon device."""
+    devs = {}
+    for name_file in sorted(glob.glob(P(HWMON_DIR) + "/hwmon*/name")):
+        name = read_text(name_file)
+        if name:
+            devs.setdefault(name, []).append(os.path.dirname(name_file))
+    return devs
+
+
+def hwmon_temps(d):
+    out = {}
+    for inp in sorted(glob.glob(os.path.join(d, "temp*_input"))):
+        v = read_int(inp)
+        if v is None:
+            continue
+        label = read_text(inp[:-len("input")] + "label") or os.path.basename(inp)[:-len("_input")]
+        out[label] = v / 1000.0
+    return out
+
+
+def read_sensors(cfg, smc_dir):
+    """Returns ({'name/label': celsius}, ok). ok is False when no configured sensor gave a value."""
+    devs = hwmon_devices()
+    values = {}
+    for s in cfg.get("sensors", []):
+        labels = s.get("labels")
+        if "hwmon" in s:
+            for d in devs.get(s["hwmon"], []):
+                for label, v in hwmon_temps(d).items():
+                    if labels and label not in labels:
+                        continue
+                    values["%s/%s" % (s["hwmon"], label)] = v
+        elif "smc" in s and smc_dir:
+            t = smc_temps(smc_dir)
+            if s["smc"] in t:
+                values["smc/" + s["smc"]] = t[s["smc"]]
+    # Ignore impossible readings (disconnected sensors often report 0 or -127).
+    values = {k: v for k, v in values.items() if 5.0 < v < 130.0}
+    return values, bool(values)
+
+
+# ---------------------------------------------------------------- config / factory minimums
+
+def deep_merge(base, over):
+    out = dict(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_config(strict=False):
+    try:
+        with open(P(CONFIG_FILE)) as f:
+            user = json.load(f)
+    except FileNotFoundError:
+        return dict(DEFAULT_CONFIG)
+    except (OSError, ValueError) as e:
+        if strict:
+            raise
+        log("config error (%s), using defaults" % e)
+        return dict(DEFAULT_CONFIG)
+    cfg = deep_merge(DEFAULT_CONFIG, user)
+    # Presets given by the user replace the default list entirely only if they say so.
+    return cfg
+
+
+def save_user_config_key(key, value):
+    path = P(CONFIG_FILE)
+    try:
+        with open(path) as f:
+            user = json.load(f)
+    except FileNotFoundError:
+        user = {}
+    user[key] = value
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(user, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def factory_minimums(fans, cfg):
+    """Factory minimum per fan. Recorded the first time we see the fan in SMC automatic mode
+    (before we ever change it) and kept in factory.json so a crash cannot make us forget it."""
+    path = P(FACTORY_FILE)
+    try:
+        with open(path) as f:
+            stored = json.load(f)
+    except (OSError, ValueError):
+        stored = {}
+    changed = False
+    for fan in fans:
+        k = str(fan.n)
+        if k not in stored:
+            cur = fan.get("min")
+            if cur is not None and not fan.get("manual"):
+                stored[k] = cur
+                changed = True
+    if changed:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(stored, f, indent=2)
+            f.write("\n")
+    result = {}
+    for fan in fans:
+        k = str(fan.n)
+        v = cfg.get("factory_min_override", {}).get(k, stored.get(k))
+        if v is None:
+            v = fan.get("min")
+        result[fan.n] = int(v) if v is not None else None
+    return result
+
+
+# ---------------------------------------------------------------- control
+
+def interpolate(curve, temp):
+    pts = sorted((float(t), float(p)) for t, p in curve)
+    if temp <= pts[0][0]:
+        return pts[0][1]
+    for (t0, p0), (t1, p1) in zip(pts, pts[1:]):
+        if temp <= t1:
+            return p0 + (p1 - p0) * (temp - t0) / (t1 - t0)
+    return pts[-1][1]
+
+
+def percent_to_rpm(percent, fmin, fmax):
+    percent = max(0.0, min(100.0, percent))
+    return int(round(fmin + (fmax - fmin) * percent / 100.0))
+
+
+class Controller:
+    def __init__(self, fans, factory, cfg, dry_run=False):
+        self.fans = fans
+        self.factory = factory
+        self.cfg = cfg
+        self.dry = dry_run
+        self.written = {}  # fan.n -> last rpm written
+        self.history = []
+        self.in_auto = False
+        self.failsafe = False
+
+    def _write(self, fan, attr, value):
+        if self.dry:
+            log("dry-run: %s%s = %d" % (os.path.basename(fan.base), attr, value))
+            return
+        write_int(fan.f(attr), value)
+
+    def restore_auto(self, reason=""):
+        for fan in self.fans:
+            fmin = self.factory.get(fan.n)
+            try:
+                if fan.has("manual") and fan.get("manual"):
+                    self._write(fan, "manual", 0)
+                if fmin is not None and fan.get("min") != fmin:
+                    self._write(fan, "min", fmin)
+            except OSError as e:
+                log("restore fan%d failed: %s" % (fan.n, e))
+        self.written.clear()
+        if not self.in_auto:
+            log("SMC automatic control restored%s" % (" (" + reason + ")" if reason else ""))
+        self.in_auto = True
+
+    def apply(self, fan, rpm, force=False):
+        fmin = self.factory.get(fan.n) or fan.get("min") or 0
+        fmax = fan.get("max") or rpm
+        rpm = max(fmin, min(fmax, int(rpm)))
+        last = self.written.get(fan.n)
+        if not force and last is not None and abs(rpm - last) < self.cfg["min_change_rpm"] and rpm != fmax:
+            return
+        if last == rpm:
+            return
+        if self.cfg.get("method") == "manual":
+            if not fan.get("manual"):
+                self._write(fan, "manual", 1)
+            self._write(fan, "output", rpm)
+        else:
+            self._write(fan, "min", rpm)
+        self.written[fan.n] = rpm
+        self.in_auto = False
+
+    def step(self, smc_dir):
+        preset_name = self.cfg.get("active_preset")
+        preset = self.cfg.get("presets", {}).get(preset_name)
+        if preset is None:
+            log("unknown preset %r, using SMC auto" % preset_name)
+            preset = {"mode": "auto"}
+        mode = preset.get("mode", "auto")
+        if mode == "auto":
+            self.restore_auto("preset %s" % preset_name)
+            return
+        if mode == "max":
+            for fan in self.fans:
+                self.apply(fan, fan.get("max") or 0)
+            return
+
+        temps, ok = read_sensors(self.cfg, smc_dir)
+        if not ok:
+            if not self.failsafe:
+                log("FAIL-SAFE: no temperature reading, fans to maximum")
+            self.failsafe = True
+            for fan in self.fans:
+                self.apply(fan, fan.get("max") or 0, force=True)
+            return
+        if self.failsafe:
+            log("temperature readings back")
+            self.failsafe = False
+
+        hottest = max(temps.values())
+        n = max(1, int(self.cfg.get("smoothing_samples", 3)))
+        self.history = (self.history + [hottest])[-n:]
+        temp = sum(self.history) / len(self.history)
+        if hottest >= self.cfg["emergency_temp_c"]:
+            percent = 100.0
+        elif mode == "fixed":
+            percent = float(preset.get("percent", 100))
+        else:
+            percent = interpolate(preset["curve"], temp)
+
+        for fan in self.fans:
+            fmin = self.factory.get(fan.n) or fan.get("min") or 0
+            fmax = fan.get("max") or fmin
+            target = percent_to_rpm(percent, fmin, fmax)
+            last = self.written.get(fan.n)
+            if last is not None and target < last:
+                target = max(target, last - int(self.cfg["ramp_down_rpm_per_step"]))
+            before = self.written.get(fan.n)
+            self.apply(fan, target)
+            if self.written.get(fan.n) != before:
+                log("temp %.1fC (max %.1fC) -> %d%% -> fan%d min %d rpm (now %s rpm)"
+                    % (temp, hottest, percent, fan.n, self.written[fan.n], fan.get("input")))
+
+
+# ---------------------------------------------------------------- daemon
+
+def pid_running():
+    pid = read_int(P(PIDFILE))
+    if not pid:
+        return None
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return None
+    return pid
+
+
+def cmd_run(args):
+    smc = find_smc_dir(try_modprobe=True)
+    if not smc:
+        log("applesmc not found - nothing to control, exiting")
+        return 2
+    fans = list_fans(smc)
+    cfg = load_config()
+    factory = factory_minimums(fans, cfg)
+    log("imacfan %s start, smc=%s, fans=%s, factory min=%s, preset=%s, method=%s%s"
+        % (VERSION, smc, [f.n for f in fans], factory, cfg["active_preset"], cfg["method"],
+           " DRY-RUN" if args.dry_run else ""))
+    ctl = Controller(fans, factory, cfg, dry_run=args.dry_run)
+
+    state = {"stop": False, "reload": False}
+
+    def on_term(signum, frame):
+        state["stop"] = True
+
+    def on_hup(signum, frame):
+        state["reload"] = True
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, on_hup)
+
+    if not args.dry_run:
+        try:
+            os.makedirs(os.path.dirname(P(PIDFILE)), exist_ok=True)
+            with open(P(PIDFILE), "w") as f:
+                f.write("%d\n" % os.getpid())
+        except OSError as e:
+            log("cannot write pidfile: %s" % e)
+
+    rc = 0
+    try:
+        ctl.restore_auto("start")
+        ctl.in_auto = False
+        steps = 0
+        while not state["stop"]:
+            if state["reload"]:
+                state["reload"] = False
+                try:
+                    new = load_config(strict=True)
+                    ctl.cfg = new
+                    ctl.factory = factory_minimums(fans, new)
+                    ctl.written.clear()
+                    log("config reloaded, preset=%s" % new["active_preset"])
+                except (OSError, ValueError) as e:
+                    log("reload failed, keeping previous config: %s" % e)
+            ctl.step(smc)
+            steps += 1
+            if args.steps and steps >= args.steps:
+                break
+            # Sleep in small slices so SIGTERM is handled quickly.
+            end = time.time() + float(ctl.cfg.get("interval_s", 2.0))
+            while time.time() < end and not state["stop"] and not state["reload"]:
+                time.sleep(0.1)
+    except Exception as e:  # noqa: BLE001 - any crash must end in auto mode
+        log("CRASH: %r" % e)
+        rc = 1
+    finally:
+        ctl.in_auto = False
+        ctl.restore_auto("exit")
+        if not args.dry_run and read_int(P(PIDFILE)) == os.getpid():
+            try:
+                os.remove(P(PIDFILE))
+            except OSError:
+                pass
+    return rc
+
+
+# ---------------------------------------------------------------- CLI commands
+
+def need_smc():
+    smc = find_smc_dir(try_modprobe=True)
+    if not smc:
+        print("applesmc not found (is this an Intel Mac? try: modprobe applesmc)")
+        sys.exit(2)
+    return smc
+
+
+def cmd_probe(args):
+    print("imacfan %s probe (read-only)" % VERSION)
+    print("kernel:", read_text("/proc/version") if not ROOT else "(test root)")
+    print("dmi product:", read_text(P("/sys/class/dmi/id/product_name")))
+    mods = read_text("/proc/modules") if not ROOT else ""
+    print("applesmc module loaded:", "applesmc" in (mods or ""))
+    smc = find_smc_dir(try_modprobe=False)
+    print("applesmc dir:", smc)
+    if smc:
+        files = sorted(os.listdir(smc))
+        print("files:", " ".join(x for x in files if x.startswith(("fan", "light", "key_count"))))
+        print("key_count:", read_text(os.path.join(smc, "key_count")))
+        for fan in list_fans(smc):
+            writable = {a: os.access(fan.f(a), os.W_OK) for a in ("min", "manual", "output") if fan.has(a)}
+            print("fan%d [%s]: %s writable=%s" % (fan.n, fan.label, fan.info(), writable))
+        t = smc_temps(smc)
+        print("smc temps (%d):" % len(t), ", ".join("%s=%.1f" % kv for kv in t.items()))
+    for name, dirs in hwmon_devices().items():
+        for d in dirs:
+            t = hwmon_temps(d)
+            print("hwmon %s (%s): %s" % (name, os.path.basename(d),
+                                         ", ".join("%s=%.1f" % kv for kv in t.items()) or "-"))
+    try:
+        with open(P(FACTORY_FILE)) as f:
+            print("stored factory min:", f.read().strip())
+    except OSError:
+        print("stored factory min: (none yet)")
+    return 0
+
+
+def cmd_status(args):
+    smc = need_smc()
+    cfg = load_config()
+    fans = list_fans(smc)
+    factory = factory_minimums(fans, cfg)
+    pid = pid_running()
+    print("imacfan %s  daemon: %s  preset: %s  method: %s"
+          % (VERSION, ("running pid %d" % pid) if pid else "stopped", cfg["active_preset"], cfg["method"]))
+    for fan in fans:
+        i = fan.info()
+        print("fan%d %-6s %5s rpm  min %s (factory %s)  max %s  manual %s"
+              % (fan.n, fan.label, i["input"], i["min"], factory[fan.n], i["max"], i["manual"]))
+    temps, ok = read_sensors(cfg, smc)
+    print("control temps:", ", ".join("%s=%.1fC" % kv for kv in temps.items()) if ok else "NONE (fail-safe)")
+    return 0
+
+
+def warn_daemon():
+    pid = pid_running()
+    if pid:
+        print("note: daemon running (pid %d) will override this; stop it with: %s stop" % (pid, SERVICE))
+
+
+def cmd_set(args):
+    smc = need_smc()
+    cfg = load_config()
+    fans = list_fans(smc)
+    factory = factory_minimums(fans, cfg)
+    ctl = Controller(fans, factory, cfg)
+    for fan in fans:
+        if args.fan and fan.n != args.fan:
+            continue
+        ctl.apply(fan, args.rpm, force=True)
+        print("fan%d min -> %d rpm (factory %s, max %s)" % (fan.n, ctl.written[fan.n], factory[fan.n], fan.get("max")))
+    warn_daemon()
+    return 0
+
+
+def cmd_auto(args):
+    smc = need_smc()
+    cfg = load_config()
+    fans = list_fans(smc)
+    ctl = Controller(fans, factory_minimums(fans, cfg), cfg)
+    ctl.restore_auto("command")
+    warn_daemon()
+    return 0
+
+
+def cmd_preset(args):
+    cfg = load_config()
+    if args.name not in cfg["presets"]:
+        print("unknown preset %r; available: %s" % (args.name, ", ".join(cfg["presets"])))
+        return 1
+    save_user_config_key("active_preset", args.name)
+    print("preset:", args.name)
+    pid = pid_running()
+    if pid:
+        os.kill(pid, signal.SIGHUP)
+    elif os.path.exists(P(SERVICE)):
+        subprocess.call([P(SERVICE), "start"])
+    else:
+        print("daemon not installed/running; preset saved for next start")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="imacfan", description="iMac fan control for Batocera (applesmc)")
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("probe", help="read-only hardware report")
+    sub.add_parser("status", help="fans, temps, daemon state")
+    s = sub.add_parser("set", help="raise fan minimum to RPM (clamped to factory min..max)")
+    s.add_argument("rpm", type=int)
+    s.add_argument("--fan", type=int, default=0, help="only this fan (1..n)")
+    sub.add_parser("auto", help="give control back to the SMC (factory minimum, manual off)")
+    s = sub.add_parser("preset", help="switch preset (auto, cicho, normalnie, max, ...)")
+    s.add_argument("name")
+    s = sub.add_parser("run", help="run the control loop (used by the service)")
+    s.add_argument("--dry-run", action="store_true", help="log what would be written, write nothing")
+    s.add_argument("--steps", type=int, default=0, help="stop after N steps (testing)")
+    sub.add_parser("version")
+    args = ap.parse_args(argv)
+    if args.cmd == "version":
+        print(VERSION)
+        return 0
+    fn = {"probe": cmd_probe, "status": cmd_status, "set": cmd_set, "auto": cmd_auto,
+          "preset": cmd_preset, "run": cmd_run}.get(args.cmd)
+    if not fn:
+        ap.print_help()
+        return 1
+    try:
+        return fn(args)
+    except PermissionError as e:
+        print("permission denied (%s) - run as root" % e)
+        return 13
+
+
+if __name__ == "__main__":
+    sys.exit(main())
