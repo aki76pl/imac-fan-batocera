@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 
 # Every absolute path goes through P() so the tool can be tested against a fake tree.
 ROOT = os.environ.get("IMACFAN_ROOT", "")
@@ -56,8 +56,8 @@ DEFAULT_CONFIG = {
     "factory_min_override": {},
     "presets": {
         "auto": {"mode": "auto"},
-        "cicho": {"mode": "curve", "curve": [[55, 0], [70, 25], [82, 60], [92, 100]]},
-        "normalnie": {"mode": "curve", "curve": [[45, 0], [60, 30], [75, 70], [88, 100]]},
+        "cicho": {"mode": "curve", "curve": [[60, 0], [72, 15], [82, 40], [90, 75], [95, 100]]},
+        "normalnie": {"mode": "curve", "curve": [[55, 0], [65, 15], [75, 40], [83, 70], [90, 100]]},
         "max": {"mode": "max"},
     },
 }

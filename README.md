@@ -1,6 +1,6 @@
 # imacfan: fan control for Intel iMacs on Batocera
 
-Version 0.2.2 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
+Version 0.2.3 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
 running Batocera Linux. It works through the kernel `applesmc` driver
 (`/sys/devices/platform/applesmc.768/fan*_*`). It uses Python 3 standard library only and does not
 depend on a particular Batocera version.
@@ -110,9 +110,23 @@ and `imacfan fixed` store theirs as preset `stale`), and `curve` with
 points `[temperature °C, percent]`. 0 % is the factory minimum and 100 % is the fan maximum.
 
 ```json
-"cicho":     {"mode": "curve", "curve": [[55, 0], [70, 25], [82, 60], [92, 100]]},
-"normalnie": {"mode": "curve", "curve": [[45, 0], [60, 30], [75, 70], [88, 100]]}
+"cicho":     {"mode": "curve", "curve": [[60, 0], [72, 15], [82, 40], [90, 75], [95, 100]]},
+"normalnie": {"mode": "curve", "curve": [[55, 0], [65, 15], [75, 40], [83, 70], [90, 100]]}
 ```
+
+The curves follow typical iMac 2019 i7 temperatures under Batocera: idle 35–50 °C, light
+emulation 45–60 °C (fan stays at the factory minimum), heavier emulation 60–80 °C (gradual ramp),
+full all-core load 85–100 °C (the CPU throttles at 100 °C). Apple's own SMC curve keeps the fan at
+minimum until about 80–90 °C. Percent / rpm by temperature, assuming 1200–2700 rpm (the real range
+comes from the fan):
+
+| Preset | 50 °C | 60 °C | 65 °C | 70 °C | 75 °C | 80 °C | 85 °C | 90 °C | 95 °C |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| cicho | 0% / 1200 | 0% / 1200 | 6% / 1294 | 12% / 1388 | 22% / 1538 | 35% / 1725 | 53% / 1997 | 75% / 2325 | 100% / 2700 |
+| normalnie | 0% / 1200 | 8% / 1312 | 15% / 1425 | 28% / 1612 | 40% / 1800 | 59% / 2081 | 79% / 2379 | 100% / 2700 | 100% / 2700 |
+
+Above 95 °C on any sensor the fan always runs at maximum. Tune the curves after measuring your
+own games with `imacfan status`.
 
 The AMD GPU `junction` sensor is left out on purpose: it runs 15–25 °C above `edge` and would keep
 the fan loud.

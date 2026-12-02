@@ -69,8 +69,13 @@ class T(unittest.TestCase):
         c = self.ctl()
         temps, ok = self.m.read_sensors(c.cfg, self.smc)
         self.assertNotIn("amdgpu/junction", temps)
-        c.step(self.smc)  # 50C -> between 45:0 and 60:30 -> 10% -> 1350
-        self.assertEqual(rd(self.smc, "fan1_min"), 1350)
+        c.step(self.smc)  # 50C, below 55 -> factory minimum
+        self.assertEqual(rd(self.smc, "fan1_min"), 1200)
+        set_temp(self.root, 0, 70)
+        c.cfg["smoothing_samples"] = 1
+        c.history = []
+        c.step(self.smc)  # 70C -> 15 + 25 * 5/10 = 27.5% -> 1612
+        self.assertEqual(rd(self.smc, "fan1_min"), 1612)
         self.assertEqual(rd(self.smc, "fan1_manual"), 0)
 
     def test_never_below_factory_and_max_cap(self):
@@ -82,7 +87,7 @@ class T(unittest.TestCase):
 
     def test_ramp_down_limited(self):
         c = self.ctl(smoothing_samples=1)
-        set_temp(self.root, 0, 88)
+        set_temp(self.root, 0, 90)
         c.step(self.smc)
         self.assertEqual(rd(self.smc, "fan1_min"), 2700)
         set_temp(self.root, 0, 40)

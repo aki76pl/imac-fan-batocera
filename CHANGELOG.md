@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3 (2026-12-03)
+
+- Curves tuned to typical iMac 2019 i7 temperatures: light emulation stays at the factory
+  minimum, heavier emulation ramps gradually. normalnie [[55, 0], [65, 15], [75, 40], [83, 70], [90, 100]], cicho [[60, 0], [72, 15], [82, 40], [90, 75], [95, 100]].
+  An existing `config.json` with its own presets keeps them.
+
 ## 0.2.2 (2026-12-02)
 
 - MIT license (LICENSE).
