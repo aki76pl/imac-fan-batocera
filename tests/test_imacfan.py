@@ -208,7 +208,7 @@ class T(unittest.TestCase):
         self.assertAlmostEqual(c1["load"], 60.0)
         g = self.m.gpu_info()
         self.assertEqual(len(g), 1)
-        self.assertEqual((g[0]["busy"], g[0]["sclk"]), (37, "1000 MHz"))
+        self.assertEqual((g[0]["busy"], g[0]["sclk"]), (37, "1.00 GHz"))
 
     def test_probe_and_status(self):
         self.assertEqual(self.m.main(["probe"]), 0)

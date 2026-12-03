@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 (2026-12-04)
+
+- GPU core clock shown in GHz (e.g. 1.34 GHz), like the CPU.
+
 ## 0.3.0 (2026-12-04)
 
 - Settings screen and `imacfan status`: CPU block (temperature, load over all threads, clock,

@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 # Every absolute path goes through P() so the tool can be tested against a fake tree.
 ROOT = os.environ.get("IMACFAN_ROOT", "")
@@ -573,7 +573,7 @@ def gpu_info():
             if line.rstrip().endswith("*"):
                 raw = line.split(":", 1)[-1].replace("*", "").strip()
                 digits = "".join(ch for ch in raw if ch.isdigit())
-                sclk = (digits + " MHz") if digits else raw
+                sclk = ("%.2f GHz" % (int(digits) / 1000.0)) if digits else raw
         out.append({
             "device": read_text(os.path.join(dev, "device")),
             "busy": read_int(os.path.join(dev, "gpu_busy_percent")),
