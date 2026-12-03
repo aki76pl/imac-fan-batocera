@@ -235,6 +235,18 @@ class T(unittest.TestCase):
         self.assertEqual(self.m.main(["hud", "off"]), 0)  # nothing to do
         self.assertEqual(open(conf).read(), orig)
 
+    def test_hud_dejavu_text_font(self):
+        self.assertNotIn("font_file_text", self.m.hud_custom_value())
+        d = os.path.join(self.root, "usr/share/fonts/some/dir")
+        os.makedirs(d)
+        open(os.path.join(d, "DejaVuSans.ttf"), "w").close()
+        self.assertIn("font_file_text=/usr/share/fonts/some/dir/DejaVuSans.ttf\\n", self.m.hud_custom_value())
+        d2 = os.path.join(self.root, "usr/share/fonts/dejavu")
+        os.makedirs(d2)
+        open(os.path.join(d2, "DejaVuSans.ttf"), "w").close()
+        self.assertIn("font_file_text=/usr/share/fonts/dejavu/DejaVuSans.ttf", self.m.hud_custom_value())
+        self.assertIn("font_glyph_ranges=latin_ext_a", self.m.hud_custom_value())
+
     def test_hud_older_layout_recognised(self):
         conf = os.path.join(self.root, "userdata/system/batocera.conf")
         os.makedirs(os.path.dirname(conf), exist_ok=True)

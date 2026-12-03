@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 
 # Every absolute path goes through P() so the tool can be tested against a fake tree.
 ROOT = os.environ.get("IMACFAN_ROOT", "")
@@ -483,8 +483,31 @@ def is_our_hud(hud, custom):
     return hud == "custom" and ("exec=" + HUD_SCRIPT) in (custom or "")
 
 
+# DejaVu Sans for the HUD text lines (game name, fan line), if the system has it. MangoHud cannot
+# fall back per glyph, so font_file_text only covers text; numbers keep MangoHud's own font.
+HUD_TEXT_FONTS = [
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/DejaVuSans.ttf",
+]
+
+
+def hud_text_font():
+    for path in HUD_TEXT_FONTS:
+        if os.path.isfile(P(path)):
+            return path
+    for path in sorted(glob.glob(P("/usr/share/fonts") + "/**/DejaVuSans.ttf", recursive=True)):
+        return path[len(ROOT):].replace(os.sep, "/")
+    return None
+
+
 def hud_custom_value():
-    return "\\n".join(HUD_LINES)
+    lines = list(HUD_LINES)
+    font = hud_text_font()
+    if font:
+        lines.insert(1, "font_file_text=" + font)
+    return "\\n".join(lines)
 
 
 def hud_active():

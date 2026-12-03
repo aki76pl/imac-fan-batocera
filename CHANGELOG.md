@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3 (2026-12-04)
+
+- HUD: DejaVu Sans as the font for text lines (`font_file_text`) when the system has it;
+  otherwise MangoHud's built-in font as before.
+
 ## 0.4.2 (2026-12-04)
 
 - HUD state file and `batocera.conf` edits always use UTF-8 (meant for 0.4.1, missed there),
