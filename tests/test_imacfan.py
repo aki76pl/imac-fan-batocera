@@ -227,12 +227,25 @@ class T(unittest.TestCase):
         text = open(conf).read()
         self.assertIn("global.hud=custom\n", text)
         self.assertIn("custom_text=Wentylator\\nexec=/userdata/system/imacfan/hud.sh", text)
+        self.assertIn("font_glyph_ranges=latin_ext_a", text)
         self.assertIn("audio.volume=80", text)
         self.assertEqual(self.m.main(["hud", "on"]), 0)  # idempotent
         self.assertEqual(self.m.main(["hud", "off"]), 0)
         self.assertEqual(open(conf).read(), orig)
         self.assertEqual(self.m.main(["hud", "off"]), 0)  # nothing to do
         self.assertEqual(open(conf).read(), orig)
+
+    def test_hud_older_layout_recognised(self):
+        conf = os.path.join(self.root, "userdata/system/batocera.conf")
+        os.makedirs(os.path.dirname(conf), exist_ok=True)
+        old = "global.hud=custom\nglobal.hud_custom=fps\\ncustom_text=Wentylator\\nexec=/userdata/system/imacfan/hud.sh\n"
+        with open(conf, "w", newline="\n") as f:
+            f.write(old)
+        self.assertTrue(self.m.hud_active())
+        self.assertEqual(self.m.main(["hud", "on"]), 0)  # updates to this version's layout
+        self.assertIn("latin_ext_a", open(conf).read())
+        self.assertEqual(self.m.main(["hud", "off"]), 0)  # no backup of the old values -> removed
+        self.assertNotIn("global.hud", open(conf).read())
 
     def test_hud_state_written_and_removed(self):
         cfgdir = os.path.join(self.root, "userdata/system/configs/imacfan")
@@ -242,9 +255,9 @@ class T(unittest.TestCase):
         c = self.ctl(preset="cicho")
         self.assertEqual(self.m.hud_label(c), "Cicho")
         c2 = self.ctl(preset="stale", presets={"stale": {"mode": "fixed", "percent": 40}})
-        self.assertEqual(self.m.hud_label(c2), "Stale 40%")
+        self.assertEqual(self.m.hud_label(c2), "Stałe 40%")
         self.m.write_hud_state("Cicho")
-        self.assertEqual(open(os.path.join(self.root, "var/run/imacfan.hud")).read(), "Cicho\n")
+        self.assertEqual(open(os.path.join(self.root, "var/run/imacfan.hud"), encoding="utf-8").read(), "Cicho\n")
         self.assertEqual(self.m.main(["run", "--steps", "1"]), 0)
         self.assertFalse(os.path.exists(os.path.join(self.root, "var/run/imacfan.hud")))
 

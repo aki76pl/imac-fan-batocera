@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 # Every absolute path goes through P() so the tool can be tested against a fake tree.
 ROOT = os.environ.get("IMACFAN_ROOT", "")
@@ -44,8 +44,9 @@ HUD_SCRIPT = "/userdata/system/imacfan/hud.sh"
 BATOCERA_CONF = "/userdata/system/batocera.conf"
 HUD_BACKUP = CONFIG_DIR + "/hud-backup.json"
 # MangoHud lines for global.hud_custom (Batocera turns "\\n" into newlines). Batocera adds font size
-# and position (hud_corner) itself. ASCII only: the MangoHud font may lack Polish letters.
+# and position (hud_corner) itself. font_glyph_ranges=latin_ext_a loads the Polish letters.
 HUD_LINES = [
+    "font_glyph_ranges=latin_ext_a",
     "background_alpha=0.6",
     "legacy_layout=false",
     "custom_text=%GAMENAME%",
@@ -423,11 +424,11 @@ _hud_last = [None]
 
 def hud_label(ctl):
     if ctl.failsafe:
-        return "AWARIA CZUJNIKOW - max"
+        return "AWARIA CZUJNIKÓW – max"
     name = ctl.cfg.get("active_preset")
     preset = ctl.cfg.get("presets", {}).get(name, {})
     if preset.get("mode") == "fixed":
-        return "Stale %s%%" % preset.get("percent", "?")
+        return "Stałe %s%%" % preset.get("percent", "?")
     return HUD_NAMES.get(name, str(name))
 
 
@@ -477,6 +478,11 @@ def conf_set(lines, key, value):
     return out
 
 
+def is_our_hud(hud, custom):
+    """Our HUD, this version's layout or an older one (recognised by the hud.sh line)."""
+    return hud == "custom" and ("exec=" + HUD_SCRIPT) in (custom or "")
+
+
 def hud_custom_value():
     return "\\n".join(HUD_LINES)
 
@@ -488,7 +494,7 @@ def hud_active():
             lines = f.readlines()
     except OSError:
         return None
-    return conf_get(lines, "global.hud") == "custom" and conf_get(lines, "global.hud_custom") == hud_custom_value()
+    return is_our_hud(conf_get(lines, "global.hud"), conf_get(lines, "global.hud_custom"))
 
 
 def hud_switch(on):
@@ -505,27 +511,31 @@ def cmd_hud(args):
         print("cannot read %s: %s" % (conf, e))
         return 1
     hud, custom = conf_get(lines, "global.hud"), conf_get(lines, "global.hud_custom")
-    ours = hud == "custom" and custom == hud_custom_value()
+    ours = is_our_hud(hud, custom)
+    current = ours and custom == hud_custom_value()
     if args.action == "status":
         print("HUD: global.hud=%s, imacfan line %s" % (hud, "ON" if ours else "off"))
         return 0
     backup = P(HUD_BACKUP)
     if args.action == "on":
-        if ours:
+        if current:
             print("already on")
             return 0
         # Keep the very first previous values, so 'off' always returns to the user's own setup.
         if not os.path.exists(backup):
             os.makedirs(os.path.dirname(backup), exist_ok=True)
             with open(backup, "w") as f:
-                json.dump({"global.hud": hud, "global.hud_custom": custom}, f, indent=2)
+                # An older imacfan HUD is not the user's own setup: 'off' should then remove it.
+                prev = {"global.hud": None, "global.hud_custom": None} if ours else                     {"global.hud": hud, "global.hud_custom": custom}
+                json.dump(prev, f, indent=2)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         bak_dir = P("/userdata/system/imacfan-backup/" + stamp)
         os.makedirs(bak_dir, exist_ok=True)
         with open(os.path.join(bak_dir, "batocera.conf"), "w") as f:
             f.writelines(lines)
         lines = conf_set(conf_set(lines, "global.hud", "custom"), "global.hud_custom", hud_custom_value())
-        msg = "HUD on (backup: %s/batocera.conf). Takes effect at the next game start." % bak_dir
+        msg = "HUD %s (backup: %s/batocera.conf). Takes effect at the next game start." % (
+            "updated" if ours else "on", bak_dir)
     else:
         try:
             with open(backup) as f:

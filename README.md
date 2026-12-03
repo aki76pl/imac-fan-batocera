@@ -1,6 +1,6 @@
 # imacfan: fan control for Intel iMacs on Batocera
 
-Version 0.4.0 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
+Version 0.4.1 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
 running Batocera Linux. It works through the kernel `applesmc` driver
 (`/sys/devices/platform/applesmc.768/fan*_*`). It uses Python 3 standard library only and does not
 depend on a particular Batocera version.
@@ -98,7 +98,7 @@ Main menu > System settings > Services (on/off only) on Batocera versions that h
 Batocera's in-game HUD is MangoHud. `imacfan hud on` (or the "HUD w grach z obrotami" row on the
 settings screen) sets `global.hud=custom` and a `global.hud_custom` layout in
 `/userdata/system/batocera.conf`: FPS, frame time, GPU load/temperature/clock, CPU
-load/temperature/clock, RAM, and a line `Wentylator  1640 rpm | Normalnie`. That line comes from
+load/temperature/clock, RAM, and a line `Wentylator  1640 obr./min | Normalnie`. That line comes from
 `hud.sh` (MangoHud `exec=`), which reads the fan speed from the SMC and the mode the daemon writes
 to `/var/run/imacfan.hud`. The HUD position follows Batocera's own HUD corner setting.
 
@@ -107,7 +107,8 @@ to `/var/run/imacfan.hud`. The HUD position follows Batocera's own HUD corner se
 - `imacfan hud off` puts those values back exactly (it changes nothing if the HUD was changed
   since). `uninstall.sh` runs it too. `install.sh` never turns the HUD on by itself.
 - It takes effect at the next game start, in emulators where Batocera supports the HUD (x86,
-  OpenGL/Vulkan). The HUD text is ASCII because the MangoHud font may lack Polish letters.
+  OpenGL/Vulkan). Polish letters are loaded with MangoHud's `font_glyph_ranges=latin_ext_a`.
+- `hud on` also updates a HUD set by an older imacfan version; `hud off` recognises it too.
 
 ## Configuration
 

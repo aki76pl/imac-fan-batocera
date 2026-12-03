@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 (2026-12-04)
+
+- HUD: Polish letters (`font_glyph_ranges=latin_ext_a`), "obr./min", "Stałe 40%",
+  "AWARIA CZUJNIKÓW – max".
+- `hud on` updates and `hud off` removes a HUD set by an older version.
+
 ## 0.4.0 (2026-12-04)
 
 - In-game HUD with fan speed: `imacfan hud on|off|status` and a row on the settings screen. Uses

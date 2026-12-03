@@ -9,4 +9,4 @@ for f in "$SMC"/fan*_input; do
     rpm="${rpm:+$rpm/}${v:-?}"
 done
 mode=$(cat /var/run/imacfan.hud 2>/dev/null)
-echo "${rpm:-?} rpm | ${mode:-SMC auto}"
+echo "${rpm:-?} obr./min | ${mode:-SMC auto}"
