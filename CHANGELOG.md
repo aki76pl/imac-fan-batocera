@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2 (2026-12-04)
+
+- HUD state file and `batocera.conf` edits always use UTF-8 (meant for 0.4.1, missed there),
+  so Polish letters do not depend on the system locale.
+
 ## 0.4.1 (2026-12-04)
 
 - HUD: Polish letters (`font_glyph_ranges=latin_ext_a`), "obr./min", "Stałe 40%",

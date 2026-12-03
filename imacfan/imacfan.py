@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 
 # Every absolute path goes through P() so the tool can be tested against a fake tree.
 ROOT = os.environ.get("IMACFAN_ROOT", "")
@@ -444,7 +444,7 @@ def write_hud_state(text, dry_run=False):
                 os.remove(path)
         else:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w") as f:
+            with open(path, "w", encoding="utf-8") as f:
                 f.write(text + "\n")
     except OSError as e:
         log("hud state: %s" % e)
@@ -490,7 +490,7 @@ def hud_custom_value():
 def hud_active():
     """True/False for the imacfan HUD in batocera.conf, None if the file cannot be read."""
     try:
-        with open(P(BATOCERA_CONF)) as f:
+        with open(P(BATOCERA_CONF), encoding="utf-8", errors="surrogateescape") as f:
             lines = f.readlines()
     except OSError:
         return None
@@ -505,7 +505,7 @@ def hud_switch(on):
 def cmd_hud(args):
     conf = P(BATOCERA_CONF)
     try:
-        with open(conf) as f:
+        with open(conf, encoding="utf-8", errors="surrogateescape") as f:
             lines = f.readlines()
     except OSError as e:
         print("cannot read %s: %s" % (conf, e))
@@ -524,21 +524,22 @@ def cmd_hud(args):
         # Keep the very first previous values, so 'off' always returns to the user's own setup.
         if not os.path.exists(backup):
             os.makedirs(os.path.dirname(backup), exist_ok=True)
-            with open(backup, "w") as f:
+            with open(backup, "w", encoding="utf-8") as f:
                 # An older imacfan HUD is not the user's own setup: 'off' should then remove it.
-                prev = {"global.hud": None, "global.hud_custom": None} if ours else                     {"global.hud": hud, "global.hud_custom": custom}
+                prev = {"global.hud": None, "global.hud_custom": None} if ours else \
+                    {"global.hud": hud, "global.hud_custom": custom}
                 json.dump(prev, f, indent=2)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         bak_dir = P("/userdata/system/imacfan-backup/" + stamp)
         os.makedirs(bak_dir, exist_ok=True)
-        with open(os.path.join(bak_dir, "batocera.conf"), "w") as f:
+        with open(os.path.join(bak_dir, "batocera.conf"), "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(lines)
         lines = conf_set(conf_set(lines, "global.hud", "custom"), "global.hud_custom", hud_custom_value())
         msg = "HUD %s (backup: %s/batocera.conf). Takes effect at the next game start." % (
             "updated" if ours else "on", bak_dir)
     else:
         try:
-            with open(backup) as f:
+            with open(backup, encoding="utf-8") as f:
                 prev = json.load(f)
         except (OSError, ValueError):
             prev = {"global.hud": None, "global.hud_custom": None}
@@ -549,7 +550,7 @@ def cmd_hud(args):
         lines = conf_set(lines, "global.hud_custom", prev.get("global.hud_custom"))
         msg = "HUD restored: global.hud=%s" % prev.get("global.hud")
     tmp = conf + ".imacfan.tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.writelines(lines)
     os.replace(tmp, conf)
     if args.action == "off" and os.path.exists(backup):
