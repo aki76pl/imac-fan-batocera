@@ -173,16 +173,19 @@ class T(unittest.TestCase):
         sys.modules.pop("imacfan_menu", None)
         import imacfan_menu
         calls = []
+        hud = [False]
         mm = imacfan_menu.MenuModel(apply_preset=lambda n: calls.append(("p", n)) or "reloaded",
-                                    set_fixed=lambda p: calls.append(("f", p)) or "reloaded")
+                                    set_fixed=lambda p: calls.append(("f", p)) or "reloaded",
+                                    hud_active=lambda: hud[0],
+                                    hud_switch=lambda on: calls.append(("h", on)) or hud.__setitem__(0, on) or 0)
         kinds = [r for r in mm.rows]
         self.assertEqual(kinds[0], ("preset", "auto"))
-        self.assertEqual(kinds[-2:], [("fixed", None), ("close", None)])
+        self.assertEqual(kinds[-3:], [("fixed", None), ("hud", None), ("close", None)])
         self.assertEqual(mm.rows[mm.cursor], ("preset", "normalnie"))  # starts on the active preset
         mm.handle("up")
         mm.handle("ok")
         self.assertEqual(calls[-1], ("p", "cicho"))
-        mm.cursor = len(mm.rows) - 2
+        mm.cursor = len(mm.rows) - 3
         mm.handle("right")
         mm.handle("right")
         mm.handle("ok")
@@ -193,6 +196,10 @@ class T(unittest.TestCase):
         self.assertIn(("row", "Rdzenie / wątki", "6 / 12", None), lines)
         self.assertIn(("head", "Karta graficzna", "45.0 °C", None), lines)
         self.assertEqual(imacfan_menu.sensor_name("coretemp/Core 3"), "CPU rdzeń 3")
+        mm.handle("down")
+        mm.handle("ok")
+        self.assertEqual(calls[-1], ("h", True))
+        self.assertIn("włączony", mm.row_text(("hud", None)))
         mm.handle("down")
         self.assertEqual(mm.handle("ok"), "quit")
         self.assertEqual(mm.handle("back"), "quit")
@@ -209,6 +216,37 @@ class T(unittest.TestCase):
         g = self.m.gpu_info()
         self.assertEqual(len(g), 1)
         self.assertEqual((g[0]["busy"], g[0]["sclk"]), (37, "1.00 GHz"))
+
+    def test_hud_on_off(self):
+        conf = os.path.join(self.root, "userdata/system/batocera.conf")
+        os.makedirs(os.path.dirname(conf), exist_ok=True)
+        orig = "audio.volume=80\nglobal.hud=perf\nsnes.shaderset=none\n"
+        with open(conf, "w", newline="\n") as f:
+            f.write(orig)
+        self.assertEqual(self.m.main(["hud", "on"]), 0)
+        text = open(conf).read()
+        self.assertIn("global.hud=custom\n", text)
+        self.assertIn("custom_text=Wentylator\\nexec=/userdata/system/imacfan/hud.sh", text)
+        self.assertIn("audio.volume=80", text)
+        self.assertEqual(self.m.main(["hud", "on"]), 0)  # idempotent
+        self.assertEqual(self.m.main(["hud", "off"]), 0)
+        self.assertEqual(open(conf).read(), orig)
+        self.assertEqual(self.m.main(["hud", "off"]), 0)  # nothing to do
+        self.assertEqual(open(conf).read(), orig)
+
+    def test_hud_state_written_and_removed(self):
+        cfgdir = os.path.join(self.root, "userdata/system/configs/imacfan")
+        os.makedirs(cfgdir, exist_ok=True)
+        json.dump({"active_preset": "cicho", "interval_s": 0.01}, open(os.path.join(cfgdir, "config.json"), "w"))
+        os.makedirs(os.path.join(self.root, "var/run"), exist_ok=True)
+        c = self.ctl(preset="cicho")
+        self.assertEqual(self.m.hud_label(c), "Cicho")
+        c2 = self.ctl(preset="stale", presets={"stale": {"mode": "fixed", "percent": 40}})
+        self.assertEqual(self.m.hud_label(c2), "Stale 40%")
+        self.m.write_hud_state("Cicho")
+        self.assertEqual(open(os.path.join(self.root, "var/run/imacfan.hud")).read(), "Cicho\n")
+        self.assertEqual(self.m.main(["run", "--steps", "1"]), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/run/imacfan.hud")))
 
     def test_probe_and_status(self):
         self.assertEqual(self.m.main(["probe"]), 0)

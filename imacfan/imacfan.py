@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 # Every absolute path goes through P() so the tool can be tested against a fake tree.
 ROOT = os.environ.get("IMACFAN_ROOT", "")
@@ -39,6 +39,29 @@ CONFIG_FILE = CONFIG_DIR + "/config.json"
 FACTORY_FILE = CONFIG_DIR + "/factory.json"
 PIDFILE = "/var/run/imacfan.pid"
 SERVICE = "/userdata/system/services/imacfan"
+HUD_STATE = "/var/run/imacfan.hud"          # mode text read by hud.sh
+HUD_SCRIPT = "/userdata/system/imacfan/hud.sh"
+BATOCERA_CONF = "/userdata/system/batocera.conf"
+HUD_BACKUP = CONFIG_DIR + "/hud-backup.json"
+# MangoHud lines for global.hud_custom (Batocera turns "\\n" into newlines). Batocera adds font size
+# and position (hud_corner) itself. ASCII only: the MangoHud font may lack Polish letters.
+HUD_LINES = [
+    "background_alpha=0.6",
+    "legacy_layout=false",
+    "custom_text=%GAMENAME%",
+    "custom_text=%EMULATORCORE%",
+    "fps",
+    "frametime",
+    "gpu_stats",
+    "gpu_temp",
+    "gpu_core_clock",
+    "cpu_stats",
+    "cpu_temp",
+    "cpu_mhz",
+    "ram",
+    "custom_text=Wentylator",
+    "exec=" + HUD_SCRIPT,
+]
 
 DEFAULT_CONFIG = {
     "config_version": 1,
@@ -394,6 +417,137 @@ class Controller:
 
 # ---------------------------------------------------------------- daemon
 
+HUD_NAMES = {"auto": "SMC auto", "cicho": "Cicho", "normalnie": "Normalnie", "max": "Max"}
+_hud_last = [None]
+
+
+def hud_label(ctl):
+    if ctl.failsafe:
+        return "AWARIA CZUJNIKOW - max"
+    name = ctl.cfg.get("active_preset")
+    preset = ctl.cfg.get("presets", {}).get(name, {})
+    if preset.get("mode") == "fixed":
+        return "Stale %s%%" % preset.get("percent", "?")
+    return HUD_NAMES.get(name, str(name))
+
+
+def write_hud_state(text, dry_run=False):
+    """Mode text for hud.sh in /var/run (tmpfs); None removes it. Written only when it changes."""
+    if dry_run or text == _hud_last[0]:
+        return
+    _hud_last[0] = text
+    path = P(HUD_STATE)
+    try:
+        if text is None:
+            if os.path.exists(path):
+                os.remove(path)
+        else:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text + "\n")
+    except OSError as e:
+        log("hud state: %s" % e)
+
+
+# ---------------------------------------------------------------- batocera.conf HUD switch
+
+def conf_get(lines, key):
+    for line in lines:
+        k, sep, v = line.partition("=")
+        if sep and k.strip() == key:
+            return v.rstrip("\n")
+    return None
+
+
+def conf_set(lines, key, value):
+    """Set or (value None) remove key=value; other lines untouched."""
+    out, done = [], False
+    for line in lines:
+        k, sep, _ = line.partition("=")
+        if sep and k.strip() == key:
+            if value is not None and not done:
+                out.append("%s=%s\n" % (key, value))
+                done = True
+            continue
+        out.append(line)
+    if value is not None and not done:
+        if out and not out[-1].endswith("\n"):
+            out[-1] += "\n"
+        out.append("%s=%s\n" % (key, value))
+    return out
+
+
+def hud_custom_value():
+    return "\\n".join(HUD_LINES)
+
+
+def hud_active():
+    """True/False for the imacfan HUD in batocera.conf, None if the file cannot be read."""
+    try:
+        with open(P(BATOCERA_CONF)) as f:
+            lines = f.readlines()
+    except OSError:
+        return None
+    return conf_get(lines, "global.hud") == "custom" and conf_get(lines, "global.hud_custom") == hud_custom_value()
+
+
+def hud_switch(on):
+    """Turn the imacfan HUD on or off (same as 'imacfan hud on/off'). Returns the exit code."""
+    return cmd_hud(argparse.Namespace(action="on" if on else "off"))
+
+
+def cmd_hud(args):
+    conf = P(BATOCERA_CONF)
+    try:
+        with open(conf) as f:
+            lines = f.readlines()
+    except OSError as e:
+        print("cannot read %s: %s" % (conf, e))
+        return 1
+    hud, custom = conf_get(lines, "global.hud"), conf_get(lines, "global.hud_custom")
+    ours = hud == "custom" and custom == hud_custom_value()
+    if args.action == "status":
+        print("HUD: global.hud=%s, imacfan line %s" % (hud, "ON" if ours else "off"))
+        return 0
+    backup = P(HUD_BACKUP)
+    if args.action == "on":
+        if ours:
+            print("already on")
+            return 0
+        # Keep the very first previous values, so 'off' always returns to the user's own setup.
+        if not os.path.exists(backup):
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            with open(backup, "w") as f:
+                json.dump({"global.hud": hud, "global.hud_custom": custom}, f, indent=2)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        bak_dir = P("/userdata/system/imacfan-backup/" + stamp)
+        os.makedirs(bak_dir, exist_ok=True)
+        with open(os.path.join(bak_dir, "batocera.conf"), "w") as f:
+            f.writelines(lines)
+        lines = conf_set(conf_set(lines, "global.hud", "custom"), "global.hud_custom", hud_custom_value())
+        msg = "HUD on (backup: %s/batocera.conf). Takes effect at the next game start." % bak_dir
+    else:
+        try:
+            with open(backup) as f:
+                prev = json.load(f)
+        except (OSError, ValueError):
+            prev = {"global.hud": None, "global.hud_custom": None}
+        if not ours:
+            print("imacfan HUD is not active (global.hud=%s); nothing changed" % hud)
+            return 0
+        lines = conf_set(lines, "global.hud", prev.get("global.hud"))
+        lines = conf_set(lines, "global.hud_custom", prev.get("global.hud_custom"))
+        msg = "HUD restored: global.hud=%s" % prev.get("global.hud")
+    tmp = conf + ".imacfan.tmp"
+    with open(tmp, "w") as f:
+        f.writelines(lines)
+    os.replace(tmp, conf)
+    if args.action == "off" and os.path.exists(backup):
+        os.remove(backup)
+    print(msg)
+    return 0
+
+
 def pid_running():
     pid = read_int(P(PIDFILE))
     if not pid:
@@ -456,6 +610,7 @@ def cmd_run(args):
                 except (OSError, ValueError) as e:
                     log("reload failed, keeping previous config: %s" % e)
             ctl.step(smc)
+            write_hud_state(hud_label(ctl), args.dry_run)
             steps += 1
             if args.steps and steps >= args.steps:
                 break
@@ -469,6 +624,7 @@ def cmd_run(args):
     finally:
         ctl.in_auto = False
         ctl.restore_auto("exit")
+        write_hud_state(None, args.dry_run)
         if not args.dry_run and read_int(P(PIDFILE)) == os.getpid():
             try:
                 os.remove(P(PIDFILE))
@@ -733,6 +889,8 @@ def main(argv=None):
     s.add_argument("name")
     s = sub.add_parser("fixed", help="constant speed in percent (0 = factory min, 100 = max)")
     s.add_argument("percent", type=int)
+    s = sub.add_parser("hud", help="in-game HUD (MangoHud) with fan speed: on, off, status")
+    s.add_argument("action", choices=("on", "off", "status"))
     s = sub.add_parser("run", help="run the control loop (used by the service)")
     s.add_argument("--dry-run", action="store_true", help="log what would be written, write nothing")
     s.add_argument("--steps", type=int, default=0, help="stop after N steps (testing)")
@@ -742,7 +900,7 @@ def main(argv=None):
         print(VERSION)
         return 0
     fn = {"probe": cmd_probe, "status": cmd_status, "set": cmd_set, "auto": cmd_auto,
-          "preset": cmd_preset, "fixed": cmd_fixed, "run": cmd_run}.get(args.cmd)
+          "preset": cmd_preset, "fixed": cmd_fixed, "hud": cmd_hud, "run": cmd_run}.get(args.cmd)
     if not fn:
         ap.print_help()
         return 1

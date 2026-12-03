@@ -1,6 +1,6 @@
 # imacfan: fan control for Intel iMacs on Batocera
 
-Version 0.3.1 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
+Version 0.4.0 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
 running Batocera Linux. It works through the kernel `applesmc` driver
 (`/sys/devices/platform/applesmc.768/fan*_*`). It uses Python 3 standard library only and does not
 depend on a particular Batocera version.
@@ -47,6 +47,7 @@ Installed files:
 | `/userdata/system/configs/imacfan/config.json` | settings and presets |
 | `/userdata/system/configs/imacfan/factory.json` | recorded factory minimums |
 | `/userdata/system/imacfan/imacfan_menu.py` | fullscreen settings screen |
+| `/userdata/system/imacfan/hud.sh` | one HUD line: fan rpm and mode |
 | `/userdata/roms/ports/Wentylator *.sh` | Ports entries: Ustawienia (settings screen), Auto, Cicho, Normalnie, Max |
 | `/userdata/system/logs/imacfan.log` | log |
 
@@ -59,6 +60,7 @@ python3 /userdata/system/imacfan/imacfan.py set 1800      # raise the minimum to
 python3 /userdata/system/imacfan/imacfan.py auto          # give control back to the SMC
 python3 /userdata/system/imacfan/imacfan.py preset cicho  # switch preset (reloads the daemon)
 python3 /userdata/system/imacfan/imacfan.py fixed 60      # constant speed, 0 = factory min, 100 = max
+python3 /userdata/system/imacfan/imacfan.py hud on        # in-game HUD with fan speed (see below)
 python3 /userdata/system/imacfan/imacfan.py run --dry-run # control loop that only logs, writes nothing
 ```
 
@@ -90,6 +92,22 @@ grey mark the factory minimum.
 Pads with an SDL mapping use the standard layout; other joysticks use the D-pad or left stick,
 button 0 to apply and button 1 to go back. With the service enabled, it is also listed under
 Main menu > System settings > Services (on/off only) on Batocera versions that have that menu.
+
+## In-game HUD with fan speed
+
+Batocera's in-game HUD is MangoHud. `imacfan hud on` (or the "HUD w grach z obrotami" row on the
+settings screen) sets `global.hud=custom` and a `global.hud_custom` layout in
+`/userdata/system/batocera.conf`: FPS, frame time, GPU load/temperature/clock, CPU
+load/temperature/clock, RAM, and a line `Wentylator  1640 rpm | Normalnie`. That line comes from
+`hud.sh` (MangoHud `exec=`), which reads the fan speed from the SMC and the mode the daemon writes
+to `/var/run/imacfan.hud`. The HUD position follows Batocera's own HUD corner setting.
+
+- A copy of `batocera.conf` is saved to `/userdata/system/imacfan-backup/<date>/` first, and the
+  previous `global.hud` / `global.hud_custom` values go to `configs/imacfan/hud-backup.json`.
+- `imacfan hud off` puts those values back exactly (it changes nothing if the HUD was changed
+  since). `uninstall.sh` runs it too. `install.sh` never turns the HUD on by itself.
+- It takes effect at the next game start, in emulators where Batocera supports the HUD (x86,
+  OpenGL/Vulkan). The HUD text is ASCII because the MangoHud font may lack Polish letters.
 
 ## Configuration
 

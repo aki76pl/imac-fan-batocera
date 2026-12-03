@@ -30,9 +30,13 @@ class MenuModel:
     """Rows: presets, constant speed, close. handle() takes 'up', 'down', 'left', 'right', 'ok', 'back'
     and returns 'quit' when the screen should close."""
 
-    def __init__(self, apply_preset=imacfan.apply_preset, set_fixed=imacfan.set_fixed):
+    def __init__(self, apply_preset=imacfan.apply_preset, set_fixed=imacfan.set_fixed,
+                 hud_active=imacfan.hud_active, hud_switch=imacfan.hud_switch):
         self._apply_preset = apply_preset
         self._set_fixed = set_fixed
+        self._hud_active = hud_active
+        self._hud_switch = hud_switch
+        self.hud = None
         self.cursor = 0
         self.message = ""
         self.message_until = 0.0
@@ -47,7 +51,11 @@ class MenuModel:
         presets = self.snap.get("presets", {})
         names = [n for n in ORDER if n in presets]
         names += sorted(n for n in presets if n not in ORDER and n != imacfan.FIXED_PRESET)
-        rows = [("preset", n) for n in names] + [("fixed", None), ("close", None)]
+        self.hud = self._hud_active()
+        rows = [("preset", n) for n in names] + [("fixed", None)]
+        if self.hud is not None:
+            rows.append(("hud", None))
+        rows.append(("close", None))
         if first:
             stale = presets.get(imacfan.FIXED_PRESET, {})
             self.fixed = int(stale.get("percent", 50))
@@ -64,6 +72,8 @@ class MenuModel:
             return LABELS.get(name, name)
         if kind == "fixed":
             return "Stałe obroty:  <  %d%%  >" % self.fixed
+        if kind == "hud":
+            return "HUD w grach z obrotami:  %s" % ("włączony" if self.hud else "wyłączony")
         return "Zamknij"
 
     def is_active(self, row):
@@ -88,6 +98,14 @@ class MenuModel:
             if row[0] == "close":
                 return "quit"
             try:
+                if row[0] == "hud":
+                    turn_on = not self.hud
+                    if self._hud_switch(turn_on) != 0:
+                        raise RuntimeError("nie udało się zmienić batocera.conf")
+                    self.say("HUD %s – zadziała od następnego uruchomienia gry"
+                             % ("włączony" if turn_on else "wyłączony"))
+                    self.refresh()
+                    return None
                 if row[0] == "preset":
                     how = self._apply_preset(row[1])
                     done = "Ustawiono: %s" % self.row_text(row)

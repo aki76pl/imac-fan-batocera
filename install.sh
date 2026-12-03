@@ -21,7 +21,8 @@ mkdir -p "$APP" "$CFG" /userdata/system/services /userdata/system/logs /userdata
 
 backup "$APP/imacfan.py"
 backup "$APP/imacfan_menu.py"
-cp "$SRC/imacfan/imacfan.py" "$SRC/imacfan/imacfan_menu.py" "$APP/"
+backup "$APP/hud.sh"
+cp "$SRC/imacfan/imacfan.py" "$SRC/imacfan/imacfan_menu.py" "$SRC/imacfan/hud.sh" "$APP/"
 cp "$SRC/VERSION" "$APP/VERSION"
 
 backup /userdata/system/services/imacfan
@@ -40,7 +41,7 @@ else
     echo "config: $CFG/config.json kept"
 fi
 
-chmod +x "$APP/imacfan.py" /userdata/system/services/imacfan /userdata/roms/ports/Wentylator*.sh
+chmod +x "$APP/imacfan.py" "$APP/hud.sh" /userdata/system/services/imacfan /userdata/roms/ports/Wentylator*.sh
 
 echo
 python3 "$APP/imacfan.py" probe

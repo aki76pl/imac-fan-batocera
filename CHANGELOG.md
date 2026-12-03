@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (2026-12-04)
+
+- In-game HUD with fan speed: `imacfan hud on|off|status` and a row on the settings screen. Uses
+  Batocera's MangoHud HUD (`global.hud=custom`, `global.hud_custom`) with a fan line from `hud.sh`;
+  backs up `batocera.conf` and restores the previous HUD settings on `off`.
+- The daemon writes the active mode to `/var/run/imacfan.hud` for the HUD.
+
 ## 0.3.1 (2026-12-04)
 
 - GPU core clock shown in GHz (e.g. 1.34 GHz), like the CPU.
