@@ -42,7 +42,8 @@ class MenuModel:
         self.refresh(first=True)
 
     def refresh(self, first=False):
-        self.snap = imacfan.snapshot()
+        prev = (self.snap.get("cpu") or {}).get("stat") if getattr(self, "snap", None) else None
+        self.snap = imacfan.snapshot(prev)
         presets = self.snap.get("presets", {})
         names = [n for n in ORDER if n in presets]
         names += sorted(n for n in presets if n not in ORDER and n != imacfan.FIXED_PRESET)
@@ -113,25 +114,64 @@ class MenuModel:
             preset_txt = "stałe %s%%" % s.get("presets", {}).get(preset, {}).get("percent", "?")
         else:
             preset_txt = LABELS.get(preset, preset).split(" (")[0]
-        out = [("head", "Stan", "", None),
-               ("row" if s.get("daemon") else "warn", "Usługa", "działa" if s.get("daemon") else "ZATRZYMANA", None),
+        out = [("row" if s.get("daemon") else "warn", "Usługa", "działa" if s.get("daemon") else "ZATRZYMANA", None),
                ("row", "Tryb", preset_txt, None),
                ("gap", "", "", None)]
         for f in s.get("fans", []):
             out.append(("head", "Wentylator %d (%s)" % (f["n"], f["label"]), "%s obr./min" % f["input"], None))
             out.append(("bar", "", "", f))
-            out.append(("row", "Minimum teraz / fabryczne", "%s / %s" % (f["min"], f["factory"]), None))
-            out.append(("row", "Maksimum", "%s" % f["max"], None))
+            out.append(("row", "Min teraz / fabr. / max", "%s / %s / %s" % (f["min"], f["factory"], f["max"]), None))
             if f.get("manual"):
                 out.append(("warn", "Tryb ręczny SMC", "włączony", None))
             out.append(("gap", "", "", None))
-        out.append(("head", "Temperatury", "", None))
-        if s.get("temps_ok"):
-            for k, v in sorted(s["temps"].items()):
-                out.append(("warn" if v >= 85 else "row", sensor_name(k), "%.1f °C" % v, None))
-        else:
-            out.append(("warn", "Brak odczytu", "wentylator na maksimum", None))
+
+        temps = dict(s.get("temps", {})) if s.get("temps_ok") else {}
+        cpu_t = next((v for k, v in temps.items() if k.startswith("coretemp/Package")), None)
+        cores = {k: v for k, v in temps.items() if k.startswith("coretemp/Core")}
+        gpu_t = temps.get("amdgpu/edge")
+        rest = {k: v for k, v in temps.items()
+                if not k.startswith("coretemp/") and k != "amdgpu/edge"}
+        if cpu_t is None and cores:
+            cpu_t = max(cores.values())
+
+        c = s.get("cpu") or {}
+        out.append((head_kind(cpu_t), "Procesor", fmt_temp(cpu_t), None))
+        out.append(("row", "Obciążenie / taktowanie", "%s / %s" % (
+            fmt_pct(c.get("load")), "%.1f GHz" % (c["mhz"] / 1000.0) if c.get("mhz") else "–"), None))
+        out.append(("row", "Rdzenie / wątki", "%s / %s" % (c.get("cores") or "–", c.get("threads") or "–"), None))
+        if cores:
+            hot = max(cores.values())
+            out.append(("warn" if hot >= 85 else "row", "Najcieplejszy rdzeń (z %d)" % len(cores), fmt_temp(hot), None))
+        out.append(("gap", "", "", None))
+
+        gpus = s.get("gpus") or []
+        g = gpus[0] if gpus else {}
+        out.append((head_kind(gpu_t), "Karta graficzna", fmt_temp(gpu_t), None))
+        if g:
+            out.append(("row", "Obciążenie / taktowanie", "%s / %s" % (fmt_pct(g.get("busy")), g.get("sclk") or "–"), None))
+            if g.get("vram_total"):
+                out.append(("row", "Pamięć VRAM", "%.1f / %.1f GB" % ((g.get("vram_used") or 0) / 2.0 ** 30,
+                                                                      g["vram_total"] / 2.0 ** 30), None))
+        elif gpu_t is None:
+            out.append(("row", "Brak danych karty AMD", "", None))
+        for k, v in sorted(rest.items()):
+            out.append(("warn" if v >= 85 else "row", sensor_name(k), fmt_temp(v), None))
+        if not s.get("temps_ok"):
+            out.append(("gap", "", "", None))
+            out.append(("warn", "Brak odczytu temperatur", "wentylator na maksimum", None))
         return out
+
+
+def fmt_temp(v):
+    return "–" if v is None else "%.1f °C" % v
+
+
+def fmt_pct(v):
+    return "–" if v is None else "%.0f%%" % v
+
+
+def head_kind(temp):
+    return "headwarn" if temp is not None and temp >= 85 else "head"
 
 
 def sensor_name(key):
@@ -298,9 +338,9 @@ def draw(pg, screen, fonts, model):
     # Status panel on the right: a rounded box with name/value columns.
     sx = int(W * 0.56)
     sw = W - sx - W // 14
-    sy = H // 14 + int(big.get_linesize() * 1.6)
-    pg.draw.rect(screen, (26, 29, 38), (sx - 24, sy - 18, sw + 48, H - sy - H // 5), border_radius=12)
-    line_h = int(small.get_linesize() * 1.35)
+    sy = H // 14 + big.get_linesize() // 4
+    pg.draw.rect(screen, (26, 29, 38), (sx - 24, sy - 18, sw + 48, H - sy - H // 7), border_radius=12)
+    line_h = int(small.get_linesize() * 1.25)
     for kind, left, right, extra in model.status_lines():
         if kind == "gap":
             sy += line_h // 2
@@ -317,13 +357,14 @@ def draw(pg, screen, fonts, model):
                     pg.draw.line(screen, col, (mx, sy - 4), (mx, sy + bh + 4), 3)
             sy += bh + line_h // 2
             continue
-        f = font if kind == "head" else small
-        col = {"head": (235, 235, 240), "warn": (250, 140, 110)}.get(kind, (195, 200, 212))
+        f = font if kind in ("head", "headwarn") else small
+        col = {"head": (235, 235, 240), "headwarn": (250, 140, 110),
+               "warn": (250, 140, 110)}.get(kind, (195, 200, 212))
         screen.blit(f.render(left, True, col), (sx, sy))
         if right:
             img = f.render(right, True, col)
             screen.blit(img, (sx + sw - img.get_width(), sy))
-        sy += int(f.get_linesize() * 1.35) if kind == "head" else line_h
+        sy += int(f.get_linesize() * 1.2) if f is font else line_h
 
     if model.message and time.time() < model.message_until:
         screen.blit(font.render(model.message, True, (250, 210, 90)), (x0, H - H // 6))

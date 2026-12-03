@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (2026-12-04)
+
+- Settings screen and `imacfan status`: CPU block (temperature, load over all threads, clock,
+  physical cores / threads, hottest core) and GPU block (temperature, load, clock, VRAM).
+  Explains why only 6 core temperatures appear on a 6-core / 12-thread CPU.
+
 ## 0.2.3 (2026-12-03)
 
 - Curves tuned to typical iMac 2019 i7 temperatures: light emulation stays at the factory

@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.3"
+VERSION = "0.3.0"
 
 # Every absolute path goes through P() so the tool can be tested against a fake tree.
 ROOT = os.environ.get("IMACFAN_ROOT", "")
@@ -517,6 +517,73 @@ def cmd_probe(args):
     return 0
 
 
+# ---------------------------------------------------------------- CPU / GPU info (display only)
+
+def cpu_info(prev_stat=None):
+    """Model, physical cores, logical threads, average MHz and load. Load needs the 'stat' value of
+    an earlier call (prev_stat); without it load is None."""
+    model, threads, cores, mhz = None, 0, set(), []
+    phys = core = None
+    for line in (read_text(P("/proc/cpuinfo")) or "").splitlines() + [""]:
+        key, _, val = (x.strip() for x in line.partition(":"))
+        if key == "processor":
+            threads += 1
+        elif key == "model name" and model is None:
+            model = " ".join(val.split())
+        elif key == "physical id":
+            phys = val
+        elif key == "core id":
+            core = val
+        elif key == "cpu MHz":
+            try:
+                mhz.append(float(val))
+            except ValueError:
+                pass
+        elif not line.strip() and core is not None:
+            cores.add((phys, core))
+            phys = core = None
+    stat = None
+    first = (read_text(P("/proc/stat")) or "").split("\n", 1)[0].split()
+    if first and first[0] == "cpu":
+        nums = [int(x) for x in first[1:9]]
+        stat = (sum(nums), nums[3] + nums[4])  # total, idle + iowait
+    load = None
+    if stat and prev_stat:
+        dt, di = stat[0] - prev_stat[0], stat[1] - prev_stat[1]
+        if dt > 0:
+            load = max(0.0, min(100.0, 100.0 * (1 - di / dt)))
+    return {"model": model, "threads": threads, "cores": len(cores) or None,
+            "mhz": (sum(mhz) / len(mhz)) if mhz else None, "stat": stat, "load": load}
+
+
+def gpu_info():
+    """Discrete AMD GPUs from /sys/class/drm: load %, VRAM, current core clock."""
+    out = []
+    seen = set()
+    for dev in sorted(glob.glob(P("/sys/class/drm/card[0-9]*/device"))):
+        real = os.path.realpath(dev)
+        if real in seen:
+            continue
+        seen.add(real)
+        vendor = read_text(os.path.join(dev, "vendor"))
+        if vendor != "0x1002":
+            continue
+        sclk = None
+        for line in (read_text(os.path.join(dev, "pp_dpm_sclk")) or "").splitlines():
+            if line.rstrip().endswith("*"):
+                raw = line.split(":", 1)[-1].replace("*", "").strip()
+                digits = "".join(ch for ch in raw if ch.isdigit())
+                sclk = (digits + " MHz") if digits else raw
+        out.append({
+            "device": read_text(os.path.join(dev, "device")),
+            "busy": read_int(os.path.join(dev, "gpu_busy_percent")),
+            "vram_used": read_int(os.path.join(dev, "mem_info_vram_used")),
+            "vram_total": read_int(os.path.join(dev, "mem_info_vram_total")),
+            "sclk": sclk,
+        })
+    return out
+
+
 def cmd_status(args):
     smc = need_smc()
     cfg = load_config()
@@ -531,6 +598,15 @@ def cmd_status(args):
               % (fan.n, fan.label, i["input"], i["min"], factory[fan.n], i["max"], i["manual"]))
     temps, ok = read_sensors(cfg, smc)
     print("control temps:", ", ".join("%s=%.1fC" % kv for kv in temps.items()) if ok else "NONE (fail-safe)")
+    c0 = cpu_info()
+    time.sleep(0.5)
+    c = cpu_info(c0["stat"])
+    print("cpu: %s, %s cores / %s threads, %s MHz, load %s%%"
+          % (c["model"], c["cores"], c["threads"], "%.0f" % c["mhz"] if c["mhz"] else "?",
+             "%.0f" % c["load"] if c["load"] is not None else "?"))
+    for g in gpu_info():
+        print("gpu %s: load %s%%, vram %s/%s MiB, sclk %s"
+              % (g["device"], g["busy"], (g["vram_used"] or 0) >> 20, (g["vram_total"] or 0) >> 20, g["sclk"]))
     return 0
 
 
@@ -605,12 +681,14 @@ def set_fixed(percent):
     return apply_preset(FIXED_PRESET)
 
 
-def snapshot():
-    """Everything the status screen shows, as plain data (no sysfs writes except factory.json)."""
+def snapshot(prev_cpu_stat=None):
+    """Everything the status screen shows, as plain data (no sysfs writes except factory.json).
+    Pass the previous snapshot's ['cpu']['stat'] to get CPU load."""
     smc = find_smc_dir(try_modprobe=False)
     cfg = load_config()
     out = {"smc": smc, "preset": cfg["active_preset"], "presets": cfg["presets"],
-           "daemon": pid_running(), "fans": [], "temps": {}, "temps_ok": False}
+           "daemon": pid_running(), "fans": [], "temps": {}, "temps_ok": False,
+           "cpu": cpu_info(prev_cpu_stat), "gpus": gpu_info()}
     if smc:
         fans = list_fans(smc)
         factory = factory_minimums(fans, cfg)

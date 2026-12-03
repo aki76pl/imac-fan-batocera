@@ -30,6 +30,21 @@ def build_tree(root, cpu_temp=50.0, gpu_temp=45.0):
         open(os.path.join(d, "name"), "w").write(name + "\n")
         open(os.path.join(d, "temp1_input"), "w").write("%d\n" % int(t * 1000))
         open(os.path.join(d, "temp1_label"), "w").write(label + "\n")
+    proc = os.path.join(root, "proc")
+    os.makedirs(proc)
+    with open(os.path.join(proc, "cpuinfo"), "w") as f:
+        for i in range(12):
+            f.write("processor\t: %d\nmodel name\t: Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz\n"
+                    "cpu MHz\t\t: %d.000\nphysical id\t: 0\ncore id\t\t: %d\n\n" % (i, 3900 + i, i % 6))
+    with open(os.path.join(proc, "stat"), "w") as f:
+        f.write("cpu  1000 0 500 8000 500 0 0 0 0 0\ncpu0 1 2 3 4\n")
+    drm = os.path.join(root, "sys/class/drm/card0/device")
+    os.makedirs(drm)
+    for k, v in {"vendor": "0x1002", "device": "0x67ef", "gpu_busy_percent": "37",
+                 "mem_info_vram_used": str(1288490188), "mem_info_vram_total": str(4 * 2 ** 30),
+                 "pp_dpm_sclk": "0: 300Mhz\n1: 1000Mhz *\n2: 1300Mhz"}.items():
+        with open(os.path.join(drm, k), "w") as f:
+            f.write(v + "\n")
     return smc
 
 
@@ -174,11 +189,26 @@ class T(unittest.TestCase):
         self.assertEqual(calls[-1], ("f", 60))
         lines = mm.status_lines()
         self.assertTrue(any(x[1].startswith("Wentylator 1") for x in lines))
-        self.assertIn(("row", "CPU", "50.0 °C", None), lines)
+        self.assertIn(("head", "Procesor", "50.0 °C", None), lines)
+        self.assertIn(("row", "Rdzenie / wątki", "6 / 12", None), lines)
+        self.assertIn(("head", "Karta graficzna", "45.0 °C", None), lines)
         self.assertEqual(imacfan_menu.sensor_name("coretemp/Core 3"), "CPU rdzeń 3")
         mm.handle("down")
         self.assertEqual(mm.handle("ok"), "quit")
         self.assertEqual(mm.handle("back"), "quit")
+
+    def test_cpu_gpu_info(self):
+        c0 = self.m.cpu_info()
+        self.assertEqual((c0["cores"], c0["threads"]), (6, 12))
+        self.assertIsNone(c0["load"])
+        self.assertIn("i7-8700", c0["model"])
+        with open(os.path.join(self.root, "proc/stat"), "w") as f:
+            f.write("cpu  1600 0 500 8300 600 0 0 0 0 0\n")  # +600 busy, +400 idle -> 60%
+        c1 = self.m.cpu_info(c0["stat"])
+        self.assertAlmostEqual(c1["load"], 60.0)
+        g = self.m.gpu_info()
+        self.assertEqual(len(g), 1)
+        self.assertEqual((g[0]["busy"], g[0]["sclk"]), (37, "1000 MHz"))
 
     def test_probe_and_status(self):
         self.assertEqual(self.m.main(["probe"]), 0)

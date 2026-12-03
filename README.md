@@ -1,6 +1,6 @@
 # imacfan: fan control for Intel iMacs on Batocera
 
-Version 0.2.3 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
+Version 0.3.0 (see [CHANGELOG.md](CHANGELOG.md)). Small fan-speed tool for Intel iMacs without a T2 chip (built for the iMac 2019 i7)
 running Batocera Linux. It works through the kernel `applesmc` driver
 (`/sys/devices/platform/applesmc.768/fan*_*`). It uses Python 3 standard library only and does not
 depend on a particular Batocera version.
@@ -74,11 +74,15 @@ as the G'AIM'E calibration screen) driven by pad or keyboard:
 - up/down: choose a row, A / Enter / Start: apply, B / Esc / Select: back to EmulationStation;
 - rows: Auto (factory SMC), Cicho, Normalnie, Maksymalnie, any extra presets from `config.json`,
   "Stałe obroty" (constant speed, left/right changes it in 5 % steps), Zamknij;
-- the right side shows live fan speed, current/factory minimum, maximum and the temperatures used
-  for control; the active preset is marked with `*`;
+- the right side shows live fan speed with current/factory minimum and maximum, a CPU block
+  (package temperature, load over all threads, clock, physical cores / threads, hottest core) and a
+  GPU block (edge temperature, load, core clock, VRAM); the active preset is marked with `*`;
 - the screen closes by itself after 5 minutes without input.
 
 ![Settings screen preview (fake data)](docs/menu-preview.png)
+
+`coretemp` has one sensor per physical core, so a 6-core / 12-thread i7-8700 shows 6 core
+temperatures; the thread count is shown next to the core count.
 
 The bar shows the current speed against the maximum; the yellow mark is the minimum set now and the
 grey mark the factory minimum.
